@@ -30,6 +30,19 @@ The key also works on stdin and as a positional argument. Prefer the prompt or s
 
 Both setup commands install a per-user background service by default. Start T3 separately and keep it running. For a foreground setup, add `--no-service` to init or join and then run `t3-mesh run`. The owner must be reachable to enroll new members. Existing peers can restart and talk to each other while the owner is offline.
 
+## Automatic startup
+
+`init` and `join` install and start the service. If you already enrolled, run these commands after upgrading or to repair startup. Your identity, key and existing links stay in place.
+
+```sh
+t3-mesh up
+t3-mesh service status
+```
+
+On macOS, a per-user LaunchAgent starts Mesh at login and restarts it if it exits. After a reboot, sign in to that account. On Linux, Mesh enables a systemd user service and asks logind to enable lingering so it starts at boot and stays up after logout. Lingering applies to all services for that account and remains enabled after uninstall. If your system requires an administrator, run `sudo loginctl enable-linger "$(id -un)"` once, then run `t3-mesh up` as your regular user.
+
+T3 Code runs separately. Its server must also be running for linked agents to work. Mesh reconnects when T3 Code becomes available.
+
 ## Manage the mesh
 
 | Command | Effect |
@@ -39,6 +52,8 @@ Both setup commands install a per-user background service by default. Start T3 s
 | `t3-mesh rotate` | Replace the owner's key. Enrolled machines stay trusted. |
 | `t3-mesh revoke laptop` | Remove a name or full endpoint ID on the owner, ban that identity and rotate the join key. |
 | `t3-mesh access read-only` | Change what all other members may do on this machine. The mesh replaces affected links. |
+| `t3-mesh up` | Install or repair automatic startup on an enrolled machine. |
+| `t3-mesh service status` | Check service state and startup settings. |
 | `t3-mesh service install` | Register the current binary and profile, and start it. Repeat if the executable moves. |
 | `t3-mesh service start` | Start the installed service. |
 | `t3-mesh service restart` | Reload the installed binary. |
@@ -75,11 +90,12 @@ cargo fmt --check
 cargo clippy --locked --all-targets -j 2 -- -D warnings
 cargo test --locked -j 2
 cargo build --locked -j 2
+python3 tests/service.py
 python3 tests/mesh.py
 python3 tests/existing.py
 ```
 
-The Python tests require the T3 CLI. They start separate T3 servers with disposable data roots and loopback-only Iroh endpoints. They exercise pairing, MCP project and thread reads, rotation, restart, access changes, revocation, cleanup and preservation of manual links. For public Iroh discovery use `MESH_NETWORK=default python3 tests/mesh.py`. To require relays use `MESH_NETWORK=relay python3 tests/mesh.py`.
+The service test uses simulated service managers in a temporary directory. The other Python tests require the T3 CLI. They start separate T3 servers with disposable data roots and loopback-only Iroh endpoints. They exercise pairing, MCP project and thread reads, rotation, restart, access changes, revocation, cleanup and preservation of manual links. For public Iroh discovery use `MESH_NETWORK=default python3 tests/mesh.py`. To require relays use `MESH_NETWORK=relay python3 tests/mesh.py`.
 
 ## License
 

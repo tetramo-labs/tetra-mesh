@@ -57,6 +57,8 @@ enum Commands {
     },
     #[command(about = "Run the daemon in the foreground")]
     Run,
+    #[command(about = "Start the mesh and set up automatic startup for this machine")]
+    Up,
     #[command(about = "Manage the per-user launchd or systemd service")]
     Service {
         #[command(subcommand)]
@@ -188,8 +190,7 @@ async fn setup(store: &Store, setup: Setup, invite: Option<Invite>) -> Result<()
     if setup.no_service {
         eprintln!("Start with t3-mesh run")
     } else {
-        service::manage(store, service::Action::Install)
-            .context("enrollment saved, run t3-mesh run or retry service install")?
+        service::up(store).context("enrollment saved, retry with t3-mesh up")?
     }
     Ok(())
 }
@@ -285,6 +286,7 @@ async fn main() -> Result<()> {
             println!("Incoming access set to {}", mode.flag())
         }
         Commands::Run => daemon::run(store).await?,
+        Commands::Up => service::up(&store)?,
         Commands::Status { json } => status(&store, json)?,
         Commands::Service { action } => service::manage(&store, action)?,
         Commands::Cleanup => {
