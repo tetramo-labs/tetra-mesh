@@ -5,6 +5,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use iroh::{
     Endpoint, EndpointAddr, RelayMode,
+    dns::{DnsResolver, FallbackMode},
     endpoint::{Connection, RecvStream, SendStream, presets},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -78,6 +79,11 @@ pub async fn bind(s: &State) -> Result<Endpoint> {
         }
         if let Some(relay) = &s.relay {
             builder = builder.relay_mode(RelayMode::custom([relay.parse()?]))
+        } else {
+            let resolver = DnsResolver::builder()
+                .with_fallback_mode(FallbackMode::Eager)
+                .build();
+            builder = builder.dns_resolver(resolver);
         }
         builder
     };
