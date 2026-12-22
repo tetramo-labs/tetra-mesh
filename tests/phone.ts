@@ -28,6 +28,16 @@ try {
   const token = grantToken(paired.phoneId, app.grantId, app.grantSecret)
   const response = await fetch(service + "/?link=" + encodeURIComponent(token))
   assert.equal(await response.text(), "remote")
+  const ws = new WebSocket(service.replace("http:", "ws:") + "/socket?link=" + encodeURIComponent(token))
+  try {
+    const message = await new Promise((resolve, reject) => {
+      ws.onmessage = event => resolve(event.data)
+      ws.onerror = () => reject(new Error("WebSocket failed"))
+    })
+    assert.equal(message, "remote")
+  } finally {
+    ws.close()
+  }
 } finally {
   await tunnel.close()
 }

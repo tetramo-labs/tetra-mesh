@@ -31,16 +31,22 @@ pub fn bind(store: &Store) -> Result<UnixListener> {
     Ok(UnixListener::bind(path)?)
 }
 
-pub async fn serve(listener: UnixListener, store: Store, peers: Peers) -> Result<()> {
+pub async fn serve(
+    listener: UnixListener,
+    store: Store,
+    peers: Peers,
+    listeners: crate::remote::Listeners,
+) -> Result<()> {
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
-            accepted=listener.accept(), if tasks.len()<128=>{
+            accepted=listener.accept(), if tasks.len()<512=>{
                 let (mut sock,_)=accepted?;
                 let store=store.clone();
                 let peers=peers.clone();
+                let listeners=listeners.clone();
                 tasks.spawn(async move {
-                    let _=handle(&mut sock,&store,&peers).await;
+                    let _=handle(&mut sock,&store,&peers,&listeners).await;
                 });
             }
             Some(_)=tasks.join_next()=>{}
@@ -48,12 +54,18 @@ pub async fn serve(listener: UnixListener, store: Store, peers: Peers) -> Result
     }
 }
 
-async fn handle(socket: &mut UnixStream, store: &Store, peers: &Peers) -> Result<()> {
+async fn handle(
+    socket: &mut UnixStream,
+    store: &Store,
+    peers: &Peers,
+    listeners: &crate::remote::Listeners,
+) -> Result<()> {
     let req = read::<Request>(socket).await?;
     if matches!(req, Request::Info) {
         return write(
             socket,
             &Reply::Info(crate::client::Info {
+                tetramote: true,
                 pid: std::process::id(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 executable: std::env::current_exe()?,
@@ -62,6 +74,25 @@ async fn handle(socket: &mut UnixStream, store: &Store, peers: &Peers) -> Result
         .await;
     }
     let s = store.state()?;
+    if let Request::AcceptDesktop { peer } | Request::ConnectDesktop { peer } = &req {
+        let id: Id = peer.parse()?;
+        ensure!(
+            id != s.id() && s.roster.members.contains_key(&id),
+            "unknown device"
+        );
+        if matches!(req, Request::AcceptDesktop { .. }) {
+            return listeners.accept(id, socket).await;
+        }
+        let target = peers
+            .read()
+            .unwrap()
+            .get(&id)
+            .cloned()
+            .context("device offline")?;
+        let (mut tx, mut rx) = target.remote_desktop().await?;
+        write(socket, &Reply::Ready(Kind::Tcp)).await?;
+        return crate::remote::bridge(socket, &mut tx, &mut rx).await;
+    }
     let Request::Open {
         peer,
         service,
@@ -81,6 +112,7 @@ async fn handle(socket: &mut UnixStream, store: &Store, peers: &Peers) -> Result
                     name: m.name.clone(),
                     path: st.path,
                     services: st.services,
+                    tetramote: st.tetramote,
                 }
             })
             .collect();

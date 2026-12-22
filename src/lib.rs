@@ -6,6 +6,7 @@ mod desktop;
 mod gateway;
 mod local;
 mod net;
+mod remote;
 mod service;
 mod sharing;
 mod state;

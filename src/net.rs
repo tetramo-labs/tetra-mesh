@@ -38,6 +38,7 @@ enum Request {
         update: Option<Roster>,
     },
     Pair,
+    RemoteDesktop,
     Http,
     DesktopPair(u64),
     DesktopStream(u64),
@@ -58,6 +59,8 @@ enum Response {
         desktop: Option<u64>,
         #[serde(default)]
         services: Catalog,
+        #[serde(default)]
+        tetramote: bool,
         #[serde(default = "crate::state::legacy_t3")]
         t3: bool,
     },
@@ -171,7 +174,16 @@ pub async fn join(s: &mut State, invite: Invite) -> Result<()> {
     Ok(())
 }
 
-pub async fn listen(endpoint: Endpoint, store: Store, gateway: Gateway) {
+pub async fn ready(tx: &mut SendStream) -> Result<()> {
+    send(tx, &Response::Ready(Kind::Tcp)).await
+}
+
+pub async fn listen(
+    endpoint: Endpoint,
+    store: Store,
+    gateway: Gateway,
+    listeners: crate::remote::Listeners,
+) {
     let slots = Arc::new(Semaphore::new(256));
     while let Some(incoming) = endpoint.accept().await {
         let Ok(permit) = slots.clone().try_acquire_owned() else {
@@ -180,16 +192,22 @@ pub async fn listen(endpoint: Endpoint, store: Store, gateway: Gateway) {
         };
         let store = store.clone();
         let gateway = gateway.clone();
+        let listeners = listeners.clone();
         tokio::spawn(async move {
             let _permit = permit;
             if let Ok(Ok(conn)) = timeout(DEADLINE, async { incoming.await }).await {
-                let _ = serve_connection(conn, store, gateway).await;
+                let _ = serve_connection(conn, store, gateway, listeners).await;
             }
         });
     }
 }
 
-async fn serve_connection(conn: Connection, store: Store, gateway: Gateway) -> Result<()> {
+async fn serve_connection(
+    conn: Connection,
+    store: Store,
+    gateway: Gateway,
+    listeners: crate::remote::Listeners,
+) -> Result<()> {
     let peer = conn.remote_id();
     let mut streams = JoinSet::new();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
@@ -212,7 +230,7 @@ async fn serve_connection(conn: Connection, store: Store, gateway: Gateway) -> R
             }
             stream = conn.accept_bi(), if streams.len() < 64 => {
                 let (tx, rx) = stream?;
-                streams.spawn(handle(store.clone(), gateway.clone(), peer, tx, rx,changes.subscribe()));
+                streams.spawn(handle(store.clone(), gateway.clone(), peer, tx, rx,changes.subscribe(), listeners.clone()));
             }
             Some(_) = streams.join_next() => {}
         }
@@ -235,6 +253,7 @@ async fn handle(
     mut tx: SendStream,
     mut rx: RecvStream,
     mut changes: watch::Receiver<State>,
+    listeners: crate::remote::Listeners,
 ) -> Result<()> {
     let request = timeout(DEADLINE, receive::<Request>(&mut rx)).await??;
     let revision = match request {
@@ -273,6 +292,17 @@ async fn handle(
                 return Ok(());
             }
             0
+        }
+        Request::RemoteDesktop => {
+            authorize(&store.state()?, id)?;
+            if let Some(waiting) = listeners.take(id) {
+                return waiting
+                    .send((tx, rx))
+                    .map_err(|_| anyhow::anyhow!("desktop closed"));
+            }
+            send(&mut tx, &Response::Rejected("desktop unavailable".into())).await?;
+            tx.finish()?;
+            return Ok(());
         }
         Request::Open { name, upload } => {
             let s = store.state()?;
@@ -395,6 +425,7 @@ async fn handle(
         &Response::Member {
             t3: s.t3_allowed(id) && !s.roster.members[&s.id()].environment.is_empty(),
             services: sharing::catalog(&s, id),
+            tetramote: listeners.ready(id),
             roster: (s.roster.revision > revision).then_some(s.roster),
             access: s.access,
             desktop: s.desktop.grants.get(&id).copied(),
@@ -459,6 +490,7 @@ impl Peer {
             paired,
             desktop,
             services,
+            tetramote,
             t3,
         } = response?
         else {
@@ -483,6 +515,7 @@ impl Peer {
             paired,
             path: path.into(),
             desktop_grant: desktop,
+            tetramote,
             services,
             ..Default::default()
         })
@@ -500,6 +533,19 @@ impl Peer {
                 }
                 _ => bail!("invalid open reply"),
             }
+        })
+        .await?
+    }
+    pub async fn remote_desktop(&self) -> Result<(SendStream, RecvStream)> {
+        let conn = self.connect().await?;
+        timeout(DEADLINE, async {
+            let (mut tx, mut rx) = conn.open_bi().await?;
+            send(&mut tx, &Request::RemoteDesktop).await?;
+            ensure!(
+                matches!(receive(&mut rx).await?, Response::Ready(Kind::Tcp)),
+                "desktop unavailable"
+            );
+            Ok((tx, rx))
         })
         .await?
     }

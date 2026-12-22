@@ -15,6 +15,12 @@ use tokio::{
 pub(crate) enum Request {
     Info,
     List,
+    AcceptDesktop {
+        peer: String,
+    },
+    ConnectDesktop {
+        peer: String,
+    },
     Open {
         peer: String,
         service: String,
@@ -34,6 +40,8 @@ pub(crate) enum Reply {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Info {
+    #[serde(default)]
+    pub tetramote: bool,
     pub pid: u32,
     pub version: String,
     pub executable: PathBuf,
@@ -45,6 +53,8 @@ pub struct Device {
     pub name: String,
     pub path: String,
     pub services: Catalog,
+    #[serde(default)]
+    pub tetramote: bool,
 }
 
 pub(crate) async fn write(socket: &mut UnixStream, msg: &impl Serialize) -> Result<()> {

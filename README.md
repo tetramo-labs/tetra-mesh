@@ -94,6 +94,17 @@ On the receiver, run `tetra-mesh enable files --allow laptop`. On the laptop, ru
 
 ### Glassly Link
 
+With a Glassly CLI that supports Mesh, run these commands on the computer paired with your phone. In this example, studio has granted that computer access to preview and ai.
+
+```sh
+glassly link mesh
+glassly link --service preview=mesh://studio/preview --ai-url mesh://studio/ai
+```
+
+Link uses your normal phone pairing and miniapp permissions. Each HTTP, WebSocket or AI connection goes through the local Mesh daemon to the selected host. The gateway pins the host ID. Changing a Mesh service target clears its old grants and token. Changing the AI target clears its old key. The phone needs no Mesh enrollment.
+
+#### Separate gateway profile
+
 Use one gateway computer to offer a selection of Mesh services to a phone. Install a Glassly CLI with `glassly link` on the gateway. For example, on studio run `tetra-mesh enable ai --allow laptop` and share the preview server as above. Then run this on the laptop.
 
 ```sh
@@ -107,6 +118,10 @@ Repeat `--share alias=member/service` to combine HTTP and WebSocket services fro
 The optional AI target must speak the OpenAI-compatible API at `/v1`. Glassly uses that endpoint for models and completions. The bridge disables local AI discovery, Messages and the default terminal unless you explicitly map a terminal. The reserved Glassly `t3` pairing flow runs on its own host. Use native `glassly link --t3` on that host for this flow.
 
 ### Tetramote
+
+With Tetra Mesh 0.2.3 or later and a compatible Tetramote Desktop on both computers, open **Tetra Mesh → Allow remote control** in Tetramote on the host. Verify the viewer's ID and choose **Allow**. On the viewer choose **Connect** under **Tetra Mesh**. The host advertises availability only to that viewer. Mesh carries video, audio and input over its authenticated connection. Revoking access in Tetramote or removing the viewer from Mesh disconnects an active session. These permissions are separate from T3 access.
+
+#### Guest links
 
 Create a **guest link** in Tetramote. Choose the screen or window, expiry and control permissions there. On the host, run `tetra-mesh enable tetramote --allow laptop` and paste the guest link at the hidden prompt. On the laptop, run `tetra-mesh open studio tetramote`. The OS hands the guest link to Tetramote Desktop, which handles the session over its own transport. Permanent pairing links and account keys are rejected.
 
@@ -226,7 +241,7 @@ python3 tests/mesh.py
 python3 tests/existing.py
 ```
 
-The sharing test runs without T3. Set `GLASSLY_CLI` to the absolute path of `sdk/cli/bin/glassly.js` in a Glassly checkout with dependencies installed to exercise a simulated phone using Bun, a real pairing and a miniapp grant. The Tetramote test captures the OS handoff. The desktop test captures the OS pairing request and verifies it against real T3 servers, including WebSocket access, restart and revocation. The service test uses simulated service managers in a temporary directory. The other Python tests require the T3 CLI. They start separate T3 servers with disposable data roots and loopback-only Iroh endpoints. They exercise pairing, MCP project and thread reads, rotation, restart, access changes, revocation, cleanup and preservation of manual links. For public Iroh discovery use `MESH_NETWORK=default python3 tests/mesh.py`. To require relays use `MESH_NETWORK=relay python3 tests/mesh.py`.
+The sharing test runs without T3. Set `TETRAMOTE_REPO` to a compatible Tetramote checkout to exercise video, audio, input and disconnects through two daemons. Set `GLASSLY_NATIVE_CLI` to the absolute path of `sdk/cli/src/index.ts` to test native Mesh routes with a simulated phone. Set `GLASSLY_CLI` to the absolute path of `sdk/cli/bin/glassly.js` in a Glassly checkout with dependencies installed to exercise a simulated phone using Bun, a real pairing and a miniapp grant. The Tetramote test captures the OS handoff. The desktop test captures the OS pairing request and verifies it against real T3 servers, including WebSocket access, restart and revocation. The service test uses simulated service managers in a temporary directory. The other Python tests require the T3 CLI. They start separate T3 servers with disposable data roots and loopback-only Iroh endpoints. They exercise pairing, MCP project and thread reads, rotation, restart, access changes, revocation, cleanup and preservation of manual links. For public Iroh discovery use `MESH_NETWORK=default python3 tests/mesh.py`. To require relays use `MESH_NETWORK=relay python3 tests/mesh.py`.
 
 ## Publishing an update
 

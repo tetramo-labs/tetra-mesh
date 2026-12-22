@@ -403,6 +403,7 @@ pub(crate) fn status(store: &Store, as_json: bool) -> Result<()> {
         if !running {
             status.path = "stopped".into();
             status.services.clear();
+            status.tetramote = false;
             status.link.clear()
         }
         if me {
@@ -433,6 +434,9 @@ pub(crate) fn status(store: &Store, as_json: bool) -> Result<()> {
                         .join(", ")
                 );
             }
+            if status.tetramote {
+                println!("  Tetramote remote control available");
+            }
             if me && state.desktop.enabled {
                 println!("  desktop pairing enabled");
             }
@@ -445,6 +449,7 @@ pub(crate) fn status(store: &Store, as_json: bool) -> Result<()> {
         }
         peers.push(json!({
             "id":id, "name":m.name, "environment":m.environment, "owner":id==state.root, "local":me,
+            "tetramote": status.tetramote,
             "desktopAllowed": state.desktop.grants.contains_key(&id),
             "desktopUrl": status.desktop_port.filter(|_| running).map(|port| format!("http://127.0.0.1:{port}")),
             "desktop": if running { status.desktop.as_str() } else { "stopped" },

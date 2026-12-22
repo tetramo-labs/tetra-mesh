@@ -26,6 +26,8 @@ use tokio::{
 pub struct Status {
     #[serde(default)]
     pub services: crate::sharing::Catalog,
+    #[serde(default)]
+    pub tetramote: bool,
     pub port: u16,
     pub path: String,
     pub access: Option<AccessMode>,
@@ -60,6 +62,7 @@ async fn relay(listener: Option<TcpListener>, peer: Peer, store: Store, tx: watc
                 Err(_) => tx.send_modify(|s| {
                     s.access = None;
                     s.services.clear();
+                    s.tetramote = false;
                     s.path = "offline".into()
                 }),
             }
@@ -342,17 +345,19 @@ pub async fn run(store: Store) -> Result<()> {
     let gateway = Gateway::new(store.clone())?;
     let socket = local::bind(&store)?;
     let peers = local::Peers::default();
+    let listeners = crate::remote::Listeners::default();
     let listener = tokio::spawn(net::listen(
         endpoint.clone(),
         store.clone(),
         gateway.clone(),
+        listeners.clone(),
     ));
     let mut term = signal(SignalKind::terminate())?;
     eprintln!("Mesh running as {}", s.roster.members[&s.id()].name);
     let result = tokio::select! {
         _=term.recv()=>Ok(()),
         _=tokio::signal::ctrl_c()=>Ok(()),
-        result=local::serve(socket,store.clone(),peers.clone())=>result,
+        result=local::serve(socket,store.clone(),peers.clone(),listeners)=>result,
         result=run_loop(store.clone(),endpoint.clone(),gateway,peers.clone())=>result,
     };
     listener.abort();

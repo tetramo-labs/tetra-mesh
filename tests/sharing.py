@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import http.server
 import json
 import os
@@ -38,6 +40,18 @@ class Device(Machine):
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/socket":
+            key = self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+            self.protocol_version = "HTTP/1.1"
+            self.send_response(101)
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())
+            self.end_headers()
+            self.wfile.write(b"\x81\x06remote")
+            self.rfile.read(2)
+            self.close_connection = True
+            return
         if self.path == "/hold":
             return
         self.send_response(200)
@@ -46,6 +60,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+def desktop_socket(device, request, peer):
+    stream = socket.socket(socket.AF_UNIX)
+    stream.settimeout(6)
+    stream.connect(str(device.mesh / "mesh.sock"))
+    data = json.dumps({request: {"peer": device.peer(peer)["id"]}}).encode()
+    stream.sendall(len(data).to_bytes(4, "big") + data)
+    return stream
+
+
+def check_desktop(host, user, third):
+    with desktop_socket(host, "AcceptDesktop", "user") as server:
+        until(lambda: user.peer("host").get("tetramote"), "desktop not announced")
+        assert not third.peer("host")["tetramote"]
+        with desktop_socket(third, "ConnectDesktop", "host") as denied:
+            assert denied.recv(1) == b""
+        with desktop_socket(user, "ConnectDesktop", "host") as viewer:
+            for stream in (viewer, server):
+                with stream.makefile("rb", buffering=0) as reader:
+                    size = int.from_bytes(reader.read(4), "big")
+                    assert json.loads(reader.read(size)) == {"Ready": "tcp"}
+            viewer.sendall(b"input")
+            assert server.recv(5) == b"input"
+            server.sendall(b"frame")
+            assert viewer.recv(5) == b"frame"
+            server.close()
+            assert viewer.recv(1) == b""
+    with desktop_socket(user, "ConnectDesktop", "host") as expired:
+        assert expired.recv(1) == b""
+    print("Desktop discovery, identity checks, bidirectional streams and withdrawal passed", flush=True)
 
 
 def check(host, user, third, server):
@@ -69,6 +114,13 @@ def check(host, user, third, server):
           third.peer("host").get("path") == "direct", "missing service catalog")
     assert third.peer("host")["services"] == {}
     assert not user.peer("host")["url"]
+    check_desktop(host, user, third)
+    if os.environ.get("TETRAMOTE_REPO"):
+        env = dict(os.environ, TETRAMOTE_PROFILE="mesh-test", CARGO_BUILD_JOBS="2",
+                   TEST_HOST_SOCKET=str(host.mesh / "mesh.sock"), TEST_HOST_ID=user.peer("host")["id"],
+                   TEST_VIEWER_SOCKET=str(user.mesh / "mesh.sock"), TEST_VIEWER_ID=host.peer("user")["id"])
+        subprocess.run(["cargo", "test", "--locked", "--test", "session", "mesh_with_live_daemons", "--", "--ignored"],
+                       cwd=Path(env["TETRAMOTE_REPO"]) / "core", env=env, check=True, timeout=240)
     assert b"guest-" not in user.call("status", "--json")
     third.call("connect", "host", "web", fail=True)
     user.call("connect", "host", port, fail=True)
@@ -126,14 +178,50 @@ def check(host, user, third, server):
     print("Tetramote guest link and permission checks passed", flush=True)
     if os.environ.get("GLASSLY_CLI"):
         check_glassly(user)
+    if os.environ.get("GLASSLY_NATIVE_CLI"):
+        check_glassly_native(user)
     host.call("enable", port, "--allow", "user")
     assert user.call("connect", "host", port, data=request).endswith(b"remote")
     host.call("disable", port)
     host.call("disable", "web")
     user.call("connect", "host", "web", fail=True)
-    host.call("revoke", "user")
+    with desktop_socket(host, "AcceptDesktop", "user") as server:
+        until(lambda: user.peer("host").get("tetramote"), "desktop not announced")
+        with desktop_socket(user, "ConnectDesktop", "host") as viewer:
+            for stream in (viewer, server):
+                size = int.from_bytes(stream.recv(4, socket.MSG_WAITALL), "big")
+                assert json.loads(stream.recv(size, socket.MSG_WAITALL)) == {"Ready": "tcp"}
+            host.call("revoke", "user")
+            assert viewer.recv(1) == b""
+            assert server.recv(1) == b""
+            print("Revoking membership closed the active desktop session", flush=True)
     until(lambda: not host.peer("user"), "revoked member retained")
     user.call("connect", "host", "ssh", fail=True)
+
+
+def check_glassly_native(user):
+    cli = Path(os.environ["GLASSLY_NATIVE_CLI"]).resolve()
+    env = dict(user.env, HOME=str(user.base), TETRA_MESH_HOME=str(user.mesh))
+    args = ["bun", cli, "link"]
+    listing = subprocess.check_output([*args, "mesh"], env=env, timeout=15)
+    assert b"mesh://host/web" in listing and b"mesh://host/ssh" not in listing
+    bridge = subprocess.Popen([*args, "--service", "gterm=", "--service", "notes=mesh://host/web",
+                               "--ai-url", "mesh://host/ai"], env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE)
+    try:
+        for line in bridge.stdout:
+            if b"Or paste this link there:" in line:
+                link = line.split(b"there: ")[1].strip()
+                break
+        else:
+            raise AssertionError(bridge.stderr.read()[:500])
+        state = json.loads((user.base / ".glassly/link/state.json").read_text())
+        assert state["services"]["notes"]["url"] == "mesh://" + user.peer("host")["id"] + "/web"
+        subprocess.run(["bun", Path(__file__).with_name("phone.ts"), cli.parents[2]],
+                       input=link, check=True, timeout=30)
+        print("Native Glassly Link pairing, pinned Mesh service grant and AI passed", flush=True)
+    finally:
+        stop(bridge)
 
 
 def check_glassly(user):

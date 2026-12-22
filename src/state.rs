@@ -158,11 +158,19 @@ pub fn legacy_t3() -> bool {
 }
 impl State {
     pub fn resolve(&self, member: &str) -> Result<Id> {
+        if member.len() == 64 && member.bytes().all(|c| c.is_ascii_hexdigit()) {
+            let id: Id = member.parse()?;
+            ensure!(
+                id != self.id() && self.roster.members.contains_key(&id),
+                "unknown peer ID"
+            );
+            return Ok(id);
+        }
         let mut matches = self
             .roster
             .members
             .iter()
-            .filter(|(id, m)| m.name.eq_ignore_ascii_case(member) || id.to_string() == member);
+            .filter(|(_, m)| m.name.eq_ignore_ascii_case(member));
         let (&id, _) = matches
             .next()
             .context("unknown member, check tetra-mesh status")?;
@@ -459,6 +467,21 @@ mod tests {
         assert!(state.admit(other, machine("charlie", 2), secret).is_err());
         assert!(state.admit(other, machine("charlie\n", 3), secret).is_err());
         assert_eq!(state.roster.revision, 2);
+    }
+
+    #[test]
+    fn a_device_name_cannot_take_over_an_endpoint_id() {
+        let mut state = owner();
+        let id = SecretKey::generate().public();
+        let other = SecretKey::generate().public();
+        state
+            .admit(other, machine(&id.to_string(), 2), state.invite.unwrap())
+            .unwrap();
+        assert!(state.resolve(&id.to_string()).is_err());
+        state
+            .admit(id, machine("bravo", 3), state.invite.unwrap())
+            .unwrap();
+        assert_eq!(state.resolve(&id.to_string()).unwrap(), id);
     }
 
     #[test]
