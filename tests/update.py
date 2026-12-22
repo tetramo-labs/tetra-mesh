@@ -26,7 +26,6 @@ def check(root):
     exe = root / "tetra-mesh"
     compat = root / "t3-mesh"
     shutil.copy2(binary, exe)
-    shutil.copy2(binary, compat)
     home = root / "mesh"
     env = dict(os.environ, HOME=str(root), TETRA_MESH_HOME=str(home),
                PATH=str(root) + os.pathsep + os.environ["PATH"])
@@ -42,7 +41,7 @@ def check(root):
         with (release / name).open("r+b") as stream:
             stream.write(b"X" if stream.read(1) != b"X" else b"Y")
         run(*args, "--force", ok=False)
-        assert exe.read_bytes() == compat.read_bytes() == binary.read_bytes()
+        assert exe.read_bytes() == binary.read_bytes()
         shutil.copy2(source / name, release / name)
     run("init", "--name", "test", "--local-port", str(available_port(socket.SOCK_DGRAM)), "--no-service")
     state = (home / "state.json").read_bytes()
@@ -63,16 +62,17 @@ esac
     env["TEST_PID"] = str(daemon.pid)
     try:
         until(lambda: (home / "mesh.sock").exists(), "test daemon offline")
-        previous = (exe.stat().st_ino, compat.stat().st_ino)
+        previous = exe.stat().st_ino
         error = run(*args, "--force", ok=False)
         assert "previous installation restored" in error, error
-        assert previous == (exe.stat().st_ino, compat.stat().st_ino)
+        assert previous == exe.stat().st_ino
         assert (home / "state.json").read_bytes() == state
         assert (root / "failed").exists()
     finally:
         stop(daemon)
     run(*args, "--force")
-    assert exe.read_bytes() == compat.read_bytes() == (release / asset).read_bytes()
+    assert exe.read_bytes() == (release / asset).read_bytes()
+    assert not compat.exists()
     assert version in run("--version")
     assert (home / "state.json").read_bytes() == state
     assert not list(root.glob(".tetra-update-*"))

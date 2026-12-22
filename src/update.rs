@@ -18,7 +18,7 @@ use std::{
 
 const RELEASES: &str = "https://github.com/tetramo-labs/tetra-mesh/releases";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const NAMES: [&str; 2] = ["tetra-mesh", "t3-mesh"];
+const NAME: &str = "tetra-mesh";
 
 #[derive(Args)]
 pub struct Options {
@@ -135,44 +135,28 @@ fn stage(dir: &Path, data: &[u8], next: &Version) -> Result<tempfile::TempDir> {
     let tmp = tempfile::Builder::new()
         .prefix(".tetra-update-")
         .tempdir_in(dir)?;
-    for name in NAMES {
-        let dest = dir.join(name);
-        if let Ok(meta) = fs::symlink_metadata(&dest) {
-            ensure!(
-                meta.is_file() && meta.uid() == nix::unistd::geteuid().as_raw(),
-                "{} must be a regular file owned by this user",
-                dest.display()
-            );
-            fs::hard_link(&dest, tmp.path().join(format!("{name}.previous")))?;
-        }
-        let new = tmp.path().join(name);
-        {
-            let mut file = File::create_new(&new)?;
-            file.write_all(data)?;
-            file.set_permissions(fs::Permissions::from_mode(0o755))?;
-            file.sync_all()?;
-        }
-        let output = Command::new(new).arg("--version").output()?;
-        ensure!(
-            output.status.success()
-                && String::from_utf8(output.stdout)?.trim() == format!("tetra-mesh {next}"),
-            "replacement executable failed its version check"
-        );
+    let dest = dir.join(NAME);
+    let meta = fs::symlink_metadata(&dest)?;
+    ensure!(
+        meta.is_file() && meta.uid() == nix::unistd::geteuid().as_raw(),
+        "{} must be a regular file owned by this user",
+        dest.display()
+    );
+    fs::hard_link(&dest, tmp.path().join("previous"))?;
+    let new = tmp.path().join(NAME);
+    {
+        let mut file = File::create_new(&new)?;
+        file.write_all(data)?;
+        file.set_permissions(fs::Permissions::from_mode(0o755))?;
+        file.sync_all()?;
     }
+    let output = Command::new(new).arg("--version").output()?;
+    ensure!(
+        output.status.success()
+            && String::from_utf8(output.stdout)?.trim() == format!("tetra-mesh {next}"),
+        "replacement executable failed its version check"
+    );
     Ok(tmp)
-}
-
-fn restore(dir: &Path, stage: &Path, names: &[&str]) -> Result<()> {
-    for name in names.iter().rev() {
-        let old = stage.join(format!("{name}.previous"));
-        let dest = dir.join(name);
-        if old.try_exists()? {
-            fs::rename(old, dest)?
-        } else {
-            fs::remove_file(dest)?
-        }
-    }
-    Ok(())
 }
 
 async fn restart(store: &Store, expected: &Version, previous: Option<u32>) -> Result<()> {
@@ -217,10 +201,7 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
     }
     let exe = env::current_exe()?.canonicalize()?;
     let dir = exe.parent().context("missing binary directory")?;
-    ensure!(
-        NAMES.iter().any(|name| exe == dir.join(name)),
-        "run the installed tetra-mesh or t3-mesh binary"
-    );
+    ensure!(exe == dir.join(NAME), "run the installed tetra-mesh binary");
     let lock = File::open(dir)?;
     lock.try_lock().context("another update is active")?;
     let running = store.lock("daemon.lock")?.try_lock().is_err();
@@ -232,8 +213,8 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
             .context("cannot identify active daemon, stop it or use --no-restart")?;
         ensure!(
             Some(info.pid) == service::managed_pid(store)?
-                && info.executable.canonicalize()?.parent() == Some(dir),
-            "different or foreground daemon running, use --no-restart"
+                && info.executable.canonicalize()? == exe,
+            "different or foreground daemon running, run tetra-mesh up for a managed service or use --no-restart"
         );
         Some(info.pid)
     } else {
@@ -242,28 +223,17 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
     let data = options.read(Some(&next), &asset, 96 * 1024 * 1024)?;
     check_binary(&data, hash)?;
     let tmp = stage(dir, &data, &next)?;
-    let mut installed = Vec::new();
-    let result: Result<()> = async {
-        for name in NAMES {
-            fs::rename(tmp.path().join(name), dir.join(name))?;
-            installed.push(name);
-        }
-        if managed {
-            restart(store, &next, previous).await?
-        }
-        Ok(())
-    }
-    .await;
-    if let Err(error) = result {
-        if let Err(rollback) = restore(dir, tmp.path(), &installed) {
+    fs::rename(tmp.path().join(NAME), &exe)?;
+    if managed && let Err(error) = restart(store, &next, previous).await {
+        if let Err(rollback) = fs::rename(tmp.path().join("previous"), &exe) {
             bail!(
-                "{error:#}. Rollback failed: {rollback}. Backups: {}",
+                "{error:#}. Rollback failed: {rollback}. Backup: {}",
                 tmp.keep().display()
             )
         }
-        if managed && installed.len() == NAMES.len() {
-            restart(store,&current,None).await.with_context(||format!("{error:#}. Previous binaries restored but the previous daemon failed to restart"))?;
-        }
+        restart(store, &current, None).await.with_context(|| {
+            format!("{error:#}. Previous binary restored but the previous daemon failed to restart")
+        })?;
         bail!("update failed, previous installation restored: {error:#}");
     }
     println!("Installed Tetra Mesh {next} in {}", dir.display());

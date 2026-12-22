@@ -27,7 +27,13 @@ def verify(a, b):
         opener.write_text(f'#!/bin/sh\n{action} >> "$TEST_PROMPTS"\n')
         opener.chmod(0o700)
     b.env.update(PATH=str(b.base) + os.pathsep + b.env["PATH"], TEST_PROMPTS=str(prompts))
+    conflict = subprocess.run([BIN, "join", "--full-access", "--access", "read-only"],
+                              env=b.env, input="", text=True, capture_output=True)
+    assert conflict.returncode == 2 and "--full-access" in conflict.stderr
     enroll(b, enroll(a))
+    for peer in (a, b):
+        status = json.loads(run(peer, "status", "--json"))
+        assert not status["t3Enabled"] and status["access"] == "approval-required"
     until(lambda: a.peer("client").get("path") == "direct", "mesh offline")
     original = a.peer("client")["id"]
     a.start_server()
@@ -36,6 +42,7 @@ def verify(a, b):
     run(b, "enable", "t3", "--allow", a.name)
     until(lambda: a.peer("client").get("link") == "linked", "one-way T3 failed")
     assert not b.links()
+    assert a.links()[0]["access"] == "approval-required"
     assert a.peer("client")["id"] == original
     assert json.loads(run(a, "services", "--json"))[0]["allowed"] == []
     run(a, "allow", "t3", b.name)

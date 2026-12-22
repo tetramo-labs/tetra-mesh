@@ -122,6 +122,12 @@ struct Setup {
         help = "Set up T3 Code with incoming agent access disabled until granted"
     )]
     with_t3: bool,
+    #[arg(
+        long,
+        conflicts_with = "access",
+        help = "Enable T3 and grant all current and future members full agent access to this machine"
+    )]
+    full_access: bool,
     #[arg(long, help = "Unique machine name (defaults to hostname)")]
     name: Option<String>,
     #[arg(
@@ -254,7 +260,7 @@ fn services(store: &Store, json: bool) -> Result<()> {
             .t3_grants
             .as_ref()
             .map(names)
-            .unwrap_or_else(|| vec!["all members (legacy)".to_owned()]);
+            .unwrap_or_else(|| vec!["all members".to_owned()]);
         rows.push(json!({"name":"t3","kind":"t3","allowed":allowed}));
     }
     for (name, svc) in &s.services {
@@ -286,7 +292,6 @@ async fn setup(
     setup: Setup,
     invite: Option<Invite>,
     allow_desktop: Vec<String>,
-    legacy: bool,
 ) -> Result<()> {
     let lock = store.lock("state.lock")?;
     lock.try_lock().context("another setup is active")?;
@@ -294,7 +299,7 @@ async fn setup(
         !store.0.join("state.json").try_exists()?,
         "already enrolled, use status, key or service install"
     );
-    let enabled = legacy || setup.with_t3 || setup.desktop || !allow_desktop.is_empty();
+    let enabled = setup.full_access || setup.with_t3 || setup.desktop || !allow_desktop.is_empty();
     let base = env::current_dir()?.join(setup.base_dir.unwrap_or(home()?.join(".t3")));
     let name = match setup.name {
         Some(name) => name,
@@ -325,10 +330,15 @@ async fn setup(
     } else {
         SecretKey::generate()
     };
-    let mut state = State::new(key, member, setup.access, t3, base, setup.relay)?;
+    let access = if setup.full_access {
+        AccessMode::FullAccess
+    } else {
+        setup.access
+    };
+    let mut state = State::new(key, member, access, t3, base, setup.relay)?;
     state.relay_only = setup.relay_only;
     state.t3_enabled = enabled;
-    if !legacy {
+    if !setup.full_access {
         state.t3_grants = Some(Default::default());
     }
     if enabled {
@@ -452,25 +462,21 @@ pub(crate) fn status(store: &Store, as_json: bool) -> Result<()> {
     Ok(())
 }
 
-pub async fn run(legacy: bool) -> Result<()> {
+pub async fn run() -> Result<()> {
     let cli = Cli::parse();
     let old = home()?.join(".t3-mesh");
     let new = home()?.join(".tetra-mesh");
     let default = if new.join("state.json").exists() {
         new
-    } else if legacy || old.join("state.json").exists() {
+    } else if old.join("state.json").exists() {
         old
     } else {
         new
     };
-    let store = Store::open(
-        cli.home
-            .or_else(|| env::var_os("T3_MESH_HOME").map(PathBuf::from))
-            .unwrap_or(default),
-    )?;
+    let store = Store::open(cli.home.unwrap_or(default))?;
     let client = Client::new(&store.0);
     match cli.command {
-        Commands::Init(options) => setup(&store, options, None, vec![], legacy).await?,
+        Commands::Init(options) => setup(&store, options, None, vec![]).await?,
         Commands::Join {
             setup: options,
             allow_desktop,
@@ -480,14 +486,7 @@ pub async fn run(legacy: bool) -> Result<()> {
                 Some(k) => k,
                 None => read_secret("Paste mesh key: ")?,
             };
-            setup(
-                &store,
-                options,
-                Some(Invite::parse(&text)?),
-                allow_desktop,
-                legacy,
-            )
-            .await?
+            setup(&store, options, Some(Invite::parse(&text)?), allow_desktop).await?
         }
         Commands::Key => println!("{}", store.state()?.invitation()?.encode()),
         Commands::Rotate => println!(

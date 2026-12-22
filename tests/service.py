@@ -7,9 +7,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-BIN = Path(os.environ.get("MESH_BIN", "target/debug/t3-mesh")).resolve()
-
-
 TETRA = Path(os.environ.get("TETRA_BIN", "target/debug/tetra-mesh")).resolve()
 
 
@@ -19,7 +16,7 @@ def check(root, binary):
     data.mkdir()
     (data / "environment-id").write_text("00000000-1111-2222-3333-444444444444")
     (data / "server-runtime.json").write_text('{"port":3773}')
-    env = dict(os.environ, HOME=str(root), T3CODE_HOME=str(root), T3_MESH_HOME=str(home),
+    env = dict(os.environ, HOME=str(root), T3CODE_HOME=str(root), TETRA_MESH_HOME=str(home),
                XDG_CONFIG_HOME=str(root / ".config"), PATH=str(root))
 
     def fake(cmd, body):
@@ -30,9 +27,16 @@ def check(root, binary):
     fake("t3", "exit 1")
     fake("launchctl", """
 case "$1" in
-    print) test -f "$HOME/loaded" || exit 1; echo "state = running";;
+    print)
+        if test -f "$HOME/unloading"; then
+            /bin/rm "$HOME/unloading"
+            echo "state = terminating"
+            exit 0
+        fi
+        test -f "$HOME/loaded" || exit 1
+        echo "state = running";;
     bootstrap) : > "$HOME/loaded";;
-    bootout) /bin/rm "$HOME/loaded";;
+    bootout) /bin/mv "$HOME/loaded" "$HOME/unloading";;
 esac
 """)
     fake("loginctl", """
@@ -58,7 +62,7 @@ esac
     assert key.startswith("t3m_") and len(key.splitlines()) == 1
     state = (home / "state.json").read_bytes()
     calls = root / "calls"
-    name = "tetra-mesh" if binary == TETRA else "t3-mesh"
+    name = "tetra-mesh"
     if sys.platform == "darwin":
         unit = root / f"Library/LaunchAgents/dev.{name}.agent.plist"
         plist = plistlib.loads(unit.read_bytes())
@@ -66,6 +70,10 @@ esac
         assert plist["ProgramArguments"] == [str(binary), "--home", str(home), "run"]
         assert "launchctl enable " in calls.read_text()
         assert "Start at login: enabled" in run("service", "status")
+        plist["ProgramArguments"][0] = str(root / "t3-mesh")
+        unit.write_bytes(plistlib.dumps(plist))
+        run("up")
+        assert plistlib.loads(unit.read_bytes())["ProgramArguments"][0] == str(binary)
     else:
         unit = root / f".config/systemd/user/{name}.service"
         assert "Restart=always" in unit.read_text()
@@ -89,13 +97,9 @@ esac
     run("up")
     assert unit.exists() and (home / "state.json").read_bytes() == state
 
-    binary = BIN if binary == TETRA else TETRA
-    run("up")
-    assert unit.exists() and (home / "state.json").read_bytes() == state
     assert len(list(unit.parent.iterdir())) == 1
 
 
-for executable in (BIN, TETRA):
-    with tempfile.TemporaryDirectory() as directory:
-        check(Path(directory).resolve(), executable)
+with tempfile.TemporaryDirectory() as directory:
+    check(Path(directory).resolve(), TETRA)
 print("Automatic installation, startup, repair and identity preservation passed")

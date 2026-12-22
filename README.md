@@ -14,25 +14,23 @@ cargo install --git https://github.com/tetramo-labs/tetra-mesh.git --locked -j 2
 
 ### Update an installed copy
 
-Run `tetra-mesh update --check` to see whether a newer stable version is available. Run `tetra-mesh update` to install it for the current machine. Updates are manual. Both CLI names are updated in the same user-owned bin directory.
+Run `tetra-mesh update --check` to see whether a newer stable version is available. Run `tetra-mesh update` to install it for the current machine. Updates are manual. The updater replaces only the installed `tetra-mesh` executable.
 
 The updater uses curl over HTTPS to fetch the latest GitHub release manifest, verifies its signature against the built-in release key, checks the platform binary's SHA-256 digest and runs its version check. It refuses downgrades. On macOS and Linux the updater restarts a running managed daemon and waits for it to report the new version. A failed installation or restart triggers rollback. Peers may briefly disconnect. Stopped daemons stay stopped. For a foreground daemon use `--no-restart` and restart it yourself.
 
 Use `--force` to reinstall the current version. For an offline update, download `manifest.json`, `manifest.sig` and the matching platform binary together, then run `tetra-mesh update --from DIRECTORY`. Linux release binaries require glibc 2.34 or newer. Use the source install on older systems.
 
-### Upgrading from t3-mesh
+### Upgrading an existing service
 
-The package installs both `tetra-mesh` and `t3-mesh`. If Cargo reports a conflict with your previous installation, check the installed binaries with `cargo install --list` and rerun the install command with `--force` to replace them. On each enrolled machine, run the following commands. Keep your existing profile.
+Version 0.2.2 ships a single CLI, `tetra-mesh`. If your service still runs the old executable, run these commands from the account that installed the service.
 
 ```sh
 tetra-mesh up
-tetra-mesh service restart
+tetra-mesh service status
 tetra-mesh status
 ```
 
-The new CLI reuses an enrolled `~/.t3-mesh` profile when there is no enrolled `~/.tetra-mesh` profile. It preserves the device identity, join key, roster, T3 links, desktop grants, port assignments and existing service name. Use `--home` for a custom profile. Upgrade the owner first. Both ends of a new service need the upgraded daemon. Older daemons can still use their T3 links. Avoid running an older binary against upgraded state because it can discard new settings.
-
-Existing T3 profiles and new enrollments made with the compatibility command `t3-mesh` allow incoming T3 agent links from all members by default. The first explicit T3 allow or deny command on a legacy profile converts that policy to a list of current members and applies the change. Future members then need grants. Other services always start private.
+The service now launches `tetra-mesh`. Check the service before removing an old `t3-mesh` executable left by a previous installer. A custom system-wide unit needs its own `ExecStart` updated. Existing service names and enrolled `~/.t3-mesh` profiles can stay in place. For a custom profile use `--home` or `TETRA_MESH_HOME`.
 
 ## Create a mesh
 
@@ -40,7 +38,19 @@ On the owner, run `tetra-mesh init --name studio`. Save the reusable enrollment 
 
 Both commands install the background service. Use `--no-service` and run `tetra-mesh run` for foreground use. The owner must be reachable for enrollment. Existing members can continue talking while it is offline.
 
-Anyone holding the key can join, view the member roster and use legacy all-member T3 access where enabled. Rotate a disclosed key and revoke unknown members. The join command also accepts the key on stdin. Positional keys can appear in shell history.
+Anyone holding the key can join, view the member roster and use services open to all members. Rotate a disclosed key and revoke unknown members. The join command also accepts the key on stdin. Positional keys can appear in shell history.
+
+### Join a trusted T3 network
+
+With T3 Code running and linked environments enabled, run this on each new machine and paste the owner's mesh key at the hidden prompt.
+
+```sh
+tetra-mesh join --full-access
+```
+
+This registers the local T3 environment, starts the background service and grants **all current and future members** full agent access to this machine. Agents can run commands and edit files without approval. Each other machine controls its own incoming access. Use `tetra-mesh init --full-access` on the owner when creating a new mesh with the same policy. Check the resulting links with `t3 environment list --json`.
+
+Use this only when you trust every member and keep the join key private. Plain `join` leaves T3 disabled. `--with-t3` enables T3 with no incoming grants. `--access` selects a level for authorized peers and cannot be combined with `--full-access`. Desktop pairing and other services require separate grants. The first `allow t3` or `deny t3` on an all-member policy switches to a list of current members. Future members then need explicit grants.
 
 ## Share services
 
@@ -189,7 +199,7 @@ To retire a machine, revoke it on the owner, then uninstall its service and run 
 - The default uses [Iroh](https://github.com/n0-computer/iroh) discovery and relay services. Use `--relay-only` to disable direct IP paths or `--relay https://your-relay.example` to select your own Iroh relay. Custom relays still use Iroh's default address lookup. The optional `--local-port` mode is for isolated loopback tests only.
 - When T3 is enabled, each peer gets a stable agent listener on `127.0.0.1` in the range 43001–43999. Only T3 metadata, linked OAuth, MCP and linked thread read routes pass through. The target supplies its own short-lived pairing code and keeps the real T3 bearer token locally. The calling T3 server receives a random handle bound to that peer. T3 still enforces scopes and access limits.
 - Desktop access uses a separate, explicitly authorized connection to the host's local T3 server. Mesh does not publish a T3 Connect host, add mobile push or forward arbitrary destination ports.
-- State defaults to `~/.tetra-mesh`. Set `--home` or `TETRA_MESH_HOME` to select a private directory. The legacy T3_MESH_HOME variable is also supported. Identity, enrollment secrets and T3 sessions are stored in owner-only files on disk. Protect these files and backups as credentials. The mesh uses the T3 data root from `--base-dir`, `T3CODE_HOME` or `~/.t3`. Use `--t3` to select another CLI.
+- State defaults to `~/.tetra-mesh`. Set `--home` or `TETRA_MESH_HOME` to select a private directory. Identity, enrollment secrets and T3 sessions are stored in owner-only files on disk. Protect these files and backups as credentials. The mesh uses the T3 data root from `--base-dir`, `T3CODE_HOME` or `~/.t3`. Use `--t3` to select another CLI.
 
 ## Troubleshooting
 

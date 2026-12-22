@@ -54,11 +54,7 @@ fn legacy_service(store: &Store, old: &std::path::Path, new: &std::path::Path) -
     if new.try_exists()? {
         return Ok(false);
     }
-    Ok(old.try_exists()?
-        || store.0.file_name().is_some_and(|n| n == ".t3-mesh")
-        || env::current_exe()?
-            .file_stem()
-            .is_some_and(|n| n == "t3-mesh"))
+    Ok(old.try_exists()? || store.0.file_name().is_some_and(|n| n == ".t3-mesh"))
 }
 
 #[cfg(target_os = "macos")]
@@ -107,10 +103,17 @@ pub fn manage(store: &Store, action: Action) -> Result<()> {
     };
     let stop = || {
         if loaded() {
-            execute("launchctl", &["bootout", &service])
-        } else {
-            Ok(())
+            execute("launchctl", &["bootout", &service])?;
+            let start = std::time::Instant::now();
+            while loaded() {
+                ensure!(
+                    start.elapsed() < std::time::Duration::from_secs(20),
+                    "timed out waiting for launchd to unload {service}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
         }
+        Ok(())
     };
     let start = || {
         if loaded() {
@@ -233,7 +236,7 @@ fn linger(uid: &str) -> Result<bool> {
 fn prepare_user_manager(uid: &str) -> Result<()> {
     if !matches!(linger(uid), Ok(true)) {
         execute("loginctl", &["enable-linger", "--no-ask-password", uid])
-            .with_context(|| format!("automatic startup requires lingering. Run `sudo loginctl enable-linger {uid}` and retry `t3-mesh service install` as your normal user"))?;
+            .with_context(|| format!("automatic startup requires lingering. Run `sudo loginctl enable-linger {uid}` and retry `tetra-mesh service install` as your normal user"))?;
     }
     // Starting the user manager on a headless machine can take a few seconds.
     for _ in 0..20 {

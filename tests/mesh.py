@@ -10,7 +10,7 @@ from pathlib import Path
 
 NETWORK = os.environ.get("MESH_NETWORK", "local")
 assert NETWORK in ("local", "default", "relay")
-BIN = Path(os.environ.get("MESH_BIN", "target/debug/t3-mesh")).resolve()
+BIN = Path(os.environ.get("TETRA_BIN", "target/debug/tetra-mesh")).resolve()
 
 
 def available_port(kind):
@@ -43,7 +43,7 @@ class Machine:
         self.name = name
         self.base = root / name
         self.mesh = self.base / "mesh"
-        self.env = dict(os.environ, T3CODE_HOME=str(self.base), T3_MESH_HOME=str(self.mesh))
+        self.env = dict(os.environ, T3CODE_HOME=str(self.base), TETRA_MESH_HOME=str(self.mesh))
         self.port = available_port(socket.SOCK_DGRAM)
         self.tcp = available_port(socket.SOCK_STREAM)
         self.server = None
@@ -68,7 +68,7 @@ class Machine:
     def enroll(self, key=None, refuse=False):
         network = {"local": ["--local-port", str(self.port)], "relay": ["--relay-only"], "default": []}
         return self.cli("join" if key else "init", "--name", self.name,
-                        "--no-service", *network[NETWORK], key=key, refuse=refuse)
+                        "--full-access", "--no-service", *network[NETWORK], key=key, refuse=refuse)
 
     def run(self):
         self.daemon = subprocess.Popen([BIN, "run"], env=self.env)
@@ -140,7 +140,7 @@ def scenario(a, b, c):
     b.run()
     until(lambda: connected(a, b), "first pairing failed")
     assert a.links()[0]["status"] == "reachable"
-    assert b.links()[0]["access"] == "approval-required"
+    assert b.links()[0]["access"] == "full-access"
     a.check_mcp("bravo")
     print("Two T3 servers paired and remote project and thread lists returned", flush=True)
     rotated = a.cli("rotate")
@@ -149,7 +149,12 @@ def scenario(a, b, c):
     c.enroll(rotated)
     c.run()
     until(lambda: connected(a, c) and connected(b, c), "peer discovery failed")
-    assert all(len(n.links()) == 2 for n in (a, b, c))
+    for node in (a, b, c):
+        links = node.links()
+        expected = {(p.base / "userdata/environment-id").read_text().strip() for p in (a, b, c) if p != node}
+        assert len(links) == 2 and {link["environmentId"] for link in links} == expected
+        assert all(link["access"] == "full-access" and link["status"] == "reachable" for link in links)
+        assert all(not p["desktopAllowed"] and not p["desktopUrl"] for p in node.status())
     print("Three peers linked in all six directions", flush=True)
     stable = b.peer("charlie")["url"]
     stop(a.daemon)
@@ -176,7 +181,7 @@ def scenario(a, b, c):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="t3-mesh-") as temp:
+    with tempfile.TemporaryDirectory(prefix="tetra-mesh-") as temp:
         peers = {name: Machine(Path(temp), name) for name in ("alpha", "bravo", "charlie")}
         try:
             scenario(*peers.values())

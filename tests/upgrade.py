@@ -30,7 +30,7 @@ def upgrade(owner, old):
     owner.mesh.rename(home)
     owner.mesh = home
     owner.env["HOME"] = str(owner.base)
-    del owner.env["T3_MESH_HOME"]
+    del owner.env["TETRA_MESH_HOME"]
     owner.daemon = subprocess.Popen([BIN, "run"], env=owner.env)
     until(lambda: (home / "mesh.sock").exists() and connected(owner, old), "upgrade failed")
     assert original["url"] == owner.peer(old.name)["url"]

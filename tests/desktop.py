@@ -66,7 +66,7 @@ def scenario(root, client, host):
     client.run()
     until(lambda: client.cli("status").startswith("running"), "owner offline")
     host.cli("join", "--name", host.name, "--no-service", "--local-port", str(host.port),
-             "--allow-desktop", client.name, key=key)
+             "--full-access", "--allow-desktop", client.name, key=key)
     host.run()
     until(lambda: connected(client, host), "agent links failed")
     original = client.links()[0]
