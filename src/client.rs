@@ -13,6 +13,7 @@ use tokio::{
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Request {
+    Info,
     List,
     Open {
         peer: String,
@@ -23,11 +24,19 @@ pub(crate) enum Request {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Reply {
+    Info(Info),
     List(Vec<Device>),
     Ready(Kind),
     Guest(String),
     Saved,
     Error(String),
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Info {
+    pub pid: u32,
+    pub version: String,
+    pub executable: PathBuf,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -74,6 +83,16 @@ impl Client {
             Reply::Error(e) => bail!("{e}"),
             reply => Ok((socket, reply)),
         }
+    }
+
+    pub(crate) async fn info(&self) -> Result<Info> {
+        timeout(Duration::from_secs(2), async {
+            let (_, Reply::Info(info)) = self.request(Request::Info).await? else {
+                bail!("expected daemon information")
+            };
+            Ok(info)
+        })
+        .await?
     }
 
     pub async fn devices(&self) -> Result<Vec<Device>> {

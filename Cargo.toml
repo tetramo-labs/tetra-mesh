@@ -1,6 +1,6 @@
 [package]
 name = "tetra-mesh"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
@@ -21,6 +21,9 @@ nix = { version = "0.31", features = ["term", "user", "signal"] }
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
+data-encoding = "2"
+semver = "1"
 subtle = "2"
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }

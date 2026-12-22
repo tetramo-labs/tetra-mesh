@@ -20,6 +20,7 @@ def upgrade(owner, old):
     original = owner.peer(old.name)
     link = owner.links()[0]
     stop(owner.daemon)
+    (owner.mesh / "mesh.sock").unlink(missing_ok=True)
     state = owner.mesh / "state.json"
     data = json.loads(state.read_text())
     for name in ("t3_enabled", "t3_grants", "services"):

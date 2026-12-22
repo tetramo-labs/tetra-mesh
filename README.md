@@ -12,6 +12,14 @@ Use Rust 1.94 or newer and put Cargo's bin directory on your PATH.
 cargo install --git https://github.com/tetramo-labs/tetra-mesh.git --locked -j 2
 ```
 
+### Update an installed copy
+
+Run `tetra-mesh update --check` to see whether a newer stable version is available. Run `tetra-mesh update` to install it for the current machine. Updates are manual. Both CLI names are updated in the same user-owned bin directory.
+
+The updater uses curl over HTTPS to fetch the latest GitHub release manifest, verifies its signature against the built-in release key, checks the platform binary's SHA-256 digest and runs its version check. It refuses downgrades. On macOS and Linux the updater restarts a running managed daemon and waits for it to report the new version. A failed installation or restart triggers rollback. Peers may briefly disconnect. Stopped daemons stay stopped. For a foreground daemon use `--no-restart` and restart it yourself.
+
+Use `--force` to reinstall the current version. For an offline update, download `manifest.json`, `manifest.sig` and the matching platform binary together, then run `tetra-mesh update --from DIRECTORY`. Linux release binaries require glibc 2.34 or newer. Use the source install on older systems.
+
 ### Upgrading from t3-mesh
 
 The package installs both `tetra-mesh` and `t3-mesh`. If Cargo reports a conflict with your previous installation, check the installed binaries with `cargo install --list` and rerun the install command with `--force` to replace them. On each enrolled machine, run the following commands. Keep your existing profile.
@@ -209,6 +217,10 @@ python3 tests/existing.py
 ```
 
 The sharing test runs without T3. Set `GLASSLY_CLI` to the absolute path of `sdk/cli/bin/glassly.js` in a Glassly checkout with dependencies installed to exercise a simulated phone using Bun, a real pairing and a miniapp grant. The Tetramote test captures the OS handoff. The desktop test captures the OS pairing request and verifies it against real T3 servers, including WebSocket access, restart and revocation. The service test uses simulated service managers in a temporary directory. The other Python tests require the T3 CLI. They start separate T3 servers with disposable data roots and loopback-only Iroh endpoints. They exercise pairing, MCP project and thread reads, rotation, restart, access changes, revocation, cleanup and preservation of manual links. For public Iroh discovery use `MESH_NETWORK=default python3 tests/mesh.py`. To require relays use `MESH_NETWORK=relay python3 tests/mesh.py`.
+
+## Publishing an update
+
+Bump the package and lockfile versions. Build the `tetra-mesh` executable with `cargo build --release --locked --bin tetra-mesh` for Apple silicon, Intel Mac, Linux arm64 and Linux x86_64. Name each artifact `tetra-mesh-{macos,linux}-{arm64,x86_64}`. Use `python3 scripts/sign.py RELEASE_DIRECTORY PRIVATE_KEY_PATH` with Python 3.11+ and OpenSSL 3+. The signing key must match `release.pub` and stay outside the repository. Run `python3 tests/update.py RELEASE_DIRECTORY` against the signed files. Publish all four executables and both manifest files together on a stable GitHub release tagged `vX.Y.Z` for the exact source commit.
 
 ## License
 

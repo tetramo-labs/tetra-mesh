@@ -62,7 +62,7 @@ fn legacy_service(store: &Store, old: &std::path::Path, new: &std::path::Path) -
 }
 
 #[cfg(target_os = "macos")]
-pub fn manage(store: &Store, action: Action) -> Result<()> {
+fn unit(store: &Store) -> Result<(PathBuf, &'static str)> {
     let dir = home()?.join("Library/LaunchAgents");
     let label = if legacy_service(
         store,
@@ -73,6 +73,22 @@ pub fn manage(store: &Store, action: Action) -> Result<()> {
     } else {
         "dev.tetra-mesh.agent"
     };
+    Ok((dir, label))
+}
+
+#[cfg(target_os = "macos")]
+pub fn managed_pid(store: &Store) -> Result<Option<u32>> {
+    let (_, label) = unit(store)?;
+    let job = format!("gui/{}/{label}", nix::unistd::geteuid());
+    let output = Command::new("launchctl").args(["print", &job]).output()?;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("pid = ")?.parse().ok()))
+}
+
+#[cfg(target_os = "macos")]
+pub fn manage(store: &Store, action: Action) -> Result<()> {
+    let (dir, label) = unit(store)?;
     let domain = format!("gui/{}", nix::unistd::geteuid());
     let service = format!("{domain}/{label}");
     let path = dir.join(format!("{label}.plist"));
@@ -240,8 +256,7 @@ fn prepare_user_manager(uid: &str) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn manage(store: &Store, action: Action) -> Result<()> {
-    let uid = nix::unistd::geteuid().to_string();
+fn unit(store: &Store) -> Result<(PathBuf, &'static str)> {
     let dir = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or(home()?.join(".config"))
@@ -255,6 +270,26 @@ pub fn manage(store: &Store, action: Action) -> Result<()> {
     } else {
         "tetra-mesh.service"
     };
+    Ok((dir, service))
+}
+
+#[cfg(target_os = "linux")]
+pub fn managed_pid(store: &Store) -> Result<Option<u32>> {
+    let (_, service) = unit(store)?;
+    let output = Command::new("systemctl")
+        .args(["--user", "show", service, "--property=MainPID", "--value"])
+        .output()?;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .ok()
+        .filter(|p| *p != 0))
+}
+
+#[cfg(target_os = "linux")]
+pub fn manage(store: &Store, action: Action) -> Result<()> {
+    let uid = nix::unistd::geteuid().to_string();
+    let (dir, service) = unit(store)?;
     let path = dir.join(service);
     let ctl = |args: &[&str]| execute("systemctl", &[&["--user"][..], args].concat());
     match action {

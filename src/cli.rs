@@ -100,6 +100,8 @@ enum Commands {
     Send { member: String, file: PathBuf },
     #[command(about = "Offer selected Mesh services through a dedicated Glassly Link profile")]
     Glassly(bridge::Glassly),
+    #[command(about = "Check for and install a signed Tetra Mesh release")]
+    Update(crate::update::Options),
     #[command(about = "Run the daemon in the foreground")]
     Run,
     #[command(about = "Start the mesh and set up automatic startup for this machine")]
@@ -587,10 +589,18 @@ pub async fn run(legacy: bool) -> Result<()> {
             client.send(&member, &file).await?;
             println!("Delivered to {member}");
         }
+        Commands::Update(options) => crate::update::run(&store, options).await?,
         Commands::Run => daemon::run(store).await?,
         Commands::Up => service::up(&store)?,
         Commands::Status { json } => status(&store, json)?,
-        Commands::Service { action } => service::manage(&store, action)?,
+        Commands::Service { action } => {
+            service::manage(&store, action)?;
+            if matches!(action, service::Action::Status)
+                && let Ok(info) = client.info().await
+            {
+                println!("Daemon: {} (PID {})", info.version, info.pid);
+            }
+        }
         Commands::Cleanup => {
             let lock = store.lock("daemon.lock")?;
             lock.try_lock().context("stop the daemon before cleanup")?;

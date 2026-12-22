@@ -50,6 +50,17 @@ pub async fn serve(listener: UnixListener, store: Store, peers: Peers) -> Result
 
 async fn handle(socket: &mut UnixStream, store: &Store, peers: &Peers) -> Result<()> {
     let req = read::<Request>(socket).await?;
+    if matches!(req, Request::Info) {
+        return write(
+            socket,
+            &Reply::Info(crate::client::Info {
+                pid: std::process::id(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                executable: std::env::current_exe()?,
+            }),
+        )
+        .await;
+    }
     let s = store.state()?;
     let Request::Open {
         peer,

@@ -10,6 +10,7 @@ mod service;
 mod sharing;
 mod state;
 mod t3;
+mod update;
 
 pub use cli::run;
 use cli::status;
