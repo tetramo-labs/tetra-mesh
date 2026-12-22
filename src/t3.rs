@@ -46,7 +46,7 @@ pub fn check_labs(s: &State) -> Result<()> {
     Ok(())
 }
 
-async fn cli(s: &State, args: &[&str], input: Option<String>) -> Result<Vec<u8>> {
+pub(crate) async fn cli(s: &State, args: &[&str], input: Option<String>) -> Result<Vec<u8>> {
     let mut cmd = Command::new(&s.t3);
     cmd.args(args)
         .arg("--base-dir")

@@ -52,11 +52,12 @@ impl Member {
             "use a printable name of 1–80 bytes"
         );
         ensure!(
-            self.environment.len() == 36
-                && self
-                    .environment
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() || b == b'-'),
+            self.environment.is_empty()
+                || self.environment.len() == 36
+                    && self
+                        .environment
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() || b == b'-'),
             "invalid T3 environment ID"
         );
         ensure!(self.local_port != Some(0), "use a nonzero local port");
@@ -142,9 +143,63 @@ pub struct State {
     pub relay: Option<String>,
     #[serde(default)]
     pub relay_only: bool,
+    #[serde(default)]
+    pub desktop: crate::desktop::Config,
+    #[serde(default = "legacy_t3")]
+    pub t3_enabled: bool,
+    #[serde(default)]
+    pub t3_grants: Option<BTreeSet<Id>>,
+    #[serde(default)]
+    pub services: BTreeMap<String, crate::sharing::Service>,
 }
 
+pub fn legacy_t3() -> bool {
+    true
+}
 impl State {
+    pub fn resolve(&self, member: &str) -> Result<Id> {
+        let mut matches = self
+            .roster
+            .members
+            .iter()
+            .filter(|(id, m)| m.name.eq_ignore_ascii_case(member) || id.to_string() == member);
+        let (&id, _) = matches
+            .next()
+            .context("unknown member, check tetra-mesh status")?;
+        ensure!(
+            matches.next().is_none() && id != self.id(),
+            "select another member by unique name or endpoint ID"
+        );
+        Ok(id)
+    }
+    pub fn t3_allowed(&self, id: Id) -> bool {
+        self.t3_enabled
+            && self
+                .t3_grants
+                .as_ref()
+                .is_none_or(|grants| grants.contains(&id))
+    }
+    pub fn register_t3(&mut self, id: Id, env: String) -> Result<()> {
+        self.invitation()?;
+        ensure!(!env.is_empty(), "missing environment ID");
+        ensure!(
+            !self
+                .roster
+                .members
+                .iter()
+                .any(|(other, m)| *other != id && m.environment == env),
+            "T3 environment already enrolled"
+        );
+        let m = self.roster.members.get_mut(&id).context("not a member")?;
+        if m.environment == env {
+            return Ok(());
+        }
+        ensure!(m.environment.is_empty(), "T3 environment changed");
+        m.environment = env;
+        m.validate()?;
+        self.roster.sign(&self.identity())
+    }
+
     pub fn new(
         key: SecretKey,
         member: Member,
@@ -172,6 +227,10 @@ impl State {
             base,
             relay,
             relay_only: false,
+            desktop: Default::default(),
+            t3_enabled: true,
+            t3_grants: None,
+            services: Default::default(),
         })
     }
     pub fn identity(&self) -> SecretKey {
@@ -210,7 +269,7 @@ impl State {
                 "name already taken, use --name"
             );
             ensure!(
-                other.environment != member.environment,
+                member.environment.is_empty() || other.environment != member.environment,
                 "T3 environment already enrolled"
             );
         }

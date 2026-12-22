@@ -1,11 +1,12 @@
 [package]
-name = "t3-mesh"
-version = "0.1.0"
+name = "tetra-mesh"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT"
-repository = "https://github.com/tetramo-labs/t3-mesh"
+repository = "https://github.com/tetramo-labs/tetra-mesh"
 publish = false
+default-run = "tetra-mesh"
 
 [dependencies]
 hyper = { version = "1", features = ["http1","client","server"] }
@@ -16,7 +17,7 @@ anyhow = "1"
 base64 = "0.22"
 clap = { version = "4", features = ["derive", "env"] }
 iroh = "1.5"
-nix = { version = "0.31", features = ["term","user"] }
+nix = { version = "0.31", features = ["term", "user", "signal"] }
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

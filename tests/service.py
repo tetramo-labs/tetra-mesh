@@ -10,7 +10,10 @@ from pathlib import Path
 BIN = Path(os.environ.get("MESH_BIN", "target/debug/t3-mesh")).resolve()
 
 
-def check(root):
+TETRA = Path(os.environ.get("TETRA_BIN", "target/debug/tetra-mesh")).resolve()
+
+
+def check(root, binary):
     home = root / "mesh profile"
     data = root / "userdata"
     data.mkdir()
@@ -46,7 +49,7 @@ esac
 """)
 
     def run(*args, fail=False):
-        p = subprocess.run([BIN, *args], env=env, capture_output=True, text=True, timeout=15)
+        p = subprocess.run([binary, *args], env=env, capture_output=True, text=True, timeout=15)
         assert (p.returncode != 0) == fail, (args, p.stderr)
         return p.stderr if fail else p.stdout.strip()
 
@@ -55,19 +58,20 @@ esac
     assert key.startswith("t3m_") and len(key.splitlines()) == 1
     state = (home / "state.json").read_bytes()
     calls = root / "calls"
+    name = "tetra-mesh" if binary == TETRA else "t3-mesh"
     if sys.platform == "darwin":
-        unit = root / "Library/LaunchAgents/dev.t3-mesh.agent.plist"
+        unit = root / f"Library/LaunchAgents/dev.{name}.agent.plist"
         plist = plistlib.loads(unit.read_bytes())
         assert plist["RunAtLoad"] and plist["KeepAlive"]
-        assert plist["ProgramArguments"] == [str(BIN), "--home", str(home), "run"]
+        assert plist["ProgramArguments"] == [str(binary), "--home", str(home), "run"]
         assert "launchctl enable " in calls.read_text()
         assert "Start at login: enabled" in run("service", "status")
     else:
-        unit = root / ".config/systemd/user/t3-mesh.service"
+        unit = root / f".config/systemd/user/{name}.service"
         assert "Restart=always" in unit.read_text()
         assert "WantedBy=default.target" in unit.read_text()
         assert "loginctl enable-linger --no-ask-password" in calls.read_text()
-        assert "systemctl --user enable t3-mesh.service" in calls.read_text()
+        assert f"systemctl --user enable {name}.service" in calls.read_text()
         assert "Lingering: enabled" in run("service", "status")
 
     calls.write_text("")
@@ -85,7 +89,13 @@ esac
     run("up")
     assert unit.exists() and (home / "state.json").read_bytes() == state
 
+    binary = BIN if binary == TETRA else TETRA
+    run("up")
+    assert unit.exists() and (home / "state.json").read_bytes() == state
+    assert len(list(unit.parent.iterdir())) == 1
 
-with tempfile.TemporaryDirectory() as directory:
-    check(Path(directory).resolve())
+
+for executable in (BIN, TETRA):
+    with tempfile.TemporaryDirectory() as directory:
+        check(Path(directory).resolve(), executable)
 print("Automatic installation, startup, repair and identity preservation passed")

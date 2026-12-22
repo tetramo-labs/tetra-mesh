@@ -23,7 +23,7 @@ pub fn up(store: &Store) -> Result<()> {
     } else {
         "boot"
     };
-    eprintln!("T3 Mesh service started · automatic start at {startup}");
+    eprintln!("Tetra Mesh service started · automatic start at {startup}");
     Ok(())
 }
 
@@ -50,12 +50,31 @@ fn text(path: &std::path::Path) -> Result<&str> {
     Ok(value)
 }
 
+fn legacy_service(store: &Store, old: &std::path::Path, new: &std::path::Path) -> Result<bool> {
+    if new.try_exists()? {
+        return Ok(false);
+    }
+    Ok(old.try_exists()?
+        || store.0.file_name().is_some_and(|n| n == ".t3-mesh")
+        || env::current_exe()?
+            .file_stem()
+            .is_some_and(|n| n == "t3-mesh"))
+}
+
 #[cfg(target_os = "macos")]
 pub fn manage(store: &Store, action: Action) -> Result<()> {
-    let label = "dev.t3-mesh.agent";
+    let dir = home()?.join("Library/LaunchAgents");
+    let label = if legacy_service(
+        store,
+        &dir.join("dev.t3-mesh.agent.plist"),
+        &dir.join("dev.tetra-mesh.agent.plist"),
+    )? {
+        "dev.t3-mesh.agent"
+    } else {
+        "dev.tetra-mesh.agent"
+    };
     let domain = format!("gui/{}", nix::unistd::geteuid());
     let service = format!("{domain}/{label}");
-    let dir = home()?.join("Library/LaunchAgents");
     let path = dir.join(format!("{label}.plist"));
     let file = text(&path)?;
     let loaded = || {
@@ -222,12 +241,20 @@ fn prepare_user_manager(uid: &str) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 pub fn manage(store: &Store, action: Action) -> Result<()> {
-    let service = "t3-mesh.service";
     let uid = nix::unistd::geteuid().to_string();
     let dir = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or(home()?.join(".config"))
         .join("systemd/user");
+    let service = if legacy_service(
+        store,
+        &dir.join("t3-mesh.service"),
+        &dir.join("tetra-mesh.service"),
+    )? {
+        "t3-mesh.service"
+    } else {
+        "tetra-mesh.service"
+    };
     let path = dir.join(service);
     let ctl = |args: &[&str]| execute("systemctl", &[&["--user"][..], args].concat());
     match action {
@@ -266,7 +293,7 @@ pub fn manage(store: &Store, action: Action) -> Result<()> {
             let data = escape(text(&store.0)?);
             let unit = format!(
                 r#"[Unit]
-Description=T3 Mesh
+Description=Tetra Mesh
 
 [Service]
 ExecStart="{exe}" --home "{data}" run

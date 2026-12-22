@@ -137,6 +137,7 @@ impl Gateway {
             if !all
                 && s.roster.members.contains_key(&id)
                 && s.roster.members.contains_key(&s.id())
+                && s.t3_allowed(id)
                 && session.access == s.access
             {
                 continue;
@@ -175,7 +176,10 @@ impl Gateway {
 
     async fn forward(&self, id: Id, request: Request<Incoming>) -> Result<Response<Body>> {
         let s = self.store.state()?;
-        ensure!(s.roster.members.contains_key(&id), "untrusted device");
+        ensure!(
+            s.t3_allowed(id) && s.roster.members.contains_key(&id),
+            "untrusted device"
+        );
         let (parts, incoming) = request.into_parts();
         let path = parts.uri.path();
         ensure!(

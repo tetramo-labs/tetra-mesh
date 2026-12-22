@@ -1,5 +1,7 @@
 use crate::{
+    desktop,
     gateway::Gateway,
+    local,
     net::{self, Peer},
     state::{AccessMode, Id, Member, Store},
     t3,
@@ -22,11 +24,19 @@ use tokio::{
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Status {
+    #[serde(default)]
+    pub services: crate::sharing::Catalog,
     pub port: u16,
     pub path: String,
     pub access: Option<AccessMode>,
     pub paired: bool,
     pub link: String,
+    #[serde(default)]
+    pub desktop_grant: Option<u64>,
+    #[serde(default)]
+    pub desktop_port: Option<u16>,
+    #[serde(default)]
+    pub desktop: String,
 }
 pub type Report = BTreeMap<Id, Status>;
 type Ports = BTreeMap<Id, u16>;
@@ -37,19 +47,19 @@ struct Route {
     status: watch::Receiver<Status>,
 }
 
-async fn relay(listener: TcpListener, peer: Peer, store: Store, tx: watch::Sender<Status>) {
+async fn relay(listener: Option<TcpListener>, peer: Peer, store: Store, tx: watch::Sender<Status>) {
     let mut clients = JoinSet::new();
     let heartbeat = async {
         let mut sent = 0;
         loop {
             match peer.sync(&store, &mut sent).await {
-                Ok((access, paired, path)) => tx.send_modify(|s| {
-                    s.access = Some(access);
-                    s.paired = paired;
-                    s.path = path
+                Ok(mut status) => tx.send_modify(|s| {
+                    status.port = s.port;
+                    *s = status;
                 }),
                 Err(_) => tx.send_modify(|s| {
                     s.access = None;
+                    s.services.clear();
                     s.path = "offline".into()
                 }),
             }
@@ -60,7 +70,7 @@ async fn relay(listener: TcpListener, peer: Peer, store: Store, tx: watch::Sende
     loop {
         tokio::select! {
             _ = &mut heartbeat => break,
-            client = listener.accept(), if clients.len() < 64 => {
+            client = async { listener.as_ref().unwrap().accept().await }, if listener.is_some() && clients.len() < 64 => {
                 let Ok((tcp, _)) = client else {
                     sleep(Duration::from_millis(100)).await;
                     continue;
@@ -74,7 +84,27 @@ async fn relay(listener: TcpListener, peer: Peer, store: Store, tx: watch::Sende
 }
 
 async fn start(store: &Store, endpoint: &Endpoint, id: Id, member: &Member) -> Result<Route> {
-    let mut ports: Ports = store.optional("ports.json")?;
+    let listener = if store.state()?.t3_enabled {
+        Some(bind_port(store, id, "ports.json", 43001).await?)
+    } else {
+        None
+    };
+    let peer = Peer::new(endpoint.clone(), id, member);
+    let (tx, status) = watch::channel(Status {
+        port: listener
+            .as_ref()
+            .map(|l| l.local_addr().map(|a| a.port()))
+            .transpose()?
+            .unwrap_or_default(),
+        path: "connecting".into(),
+        ..Default::default()
+    });
+    let task = tokio::spawn(relay(listener, peer.clone(), store.clone(), tx));
+    Ok(Route { peer, task, status })
+}
+
+pub async fn bind_port(store: &Store, id: Id, file: &str, first: u16) -> Result<TcpListener> {
+    let mut ports: Ports = store.optional(file)?;
     let listener = if let Some(port) = ports.get(&id) {
         TcpListener::bind((Ipv4Addr::LOCALHOST, *port))
             .await
@@ -82,27 +112,20 @@ async fn start(store: &Store, endpoint: &Endpoint, id: Id, member: &Member) -> R
     } else {
         let mut selected = None;
         let offset = rand::random_range(0..999);
-        for port in (0..999).map(|i| 43001 + (i + offset) % 999) {
+        for port in (0..999).map(|i| first + (i + offset) % 999) {
             if ports.values().any(|p| *p == port) {
                 continue;
             }
             if let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
                 selected = Some(listener);
                 ports.insert(id, port);
-                store.write("ports.json", &ports)?;
+                store.write(file, &ports)?;
                 break;
             }
         }
         selected.context("no available loopback ports")?
     };
-    let peer = Peer::new(endpoint.clone(), id, member);
-    let (tx, status) = watch::channel(Status {
-        port: ports[&id],
-        path: "connecting".into(),
-        ..Default::default()
-    });
-    let task = tokio::spawn(relay(listener, peer.clone(), store.clone(), tx));
-    Ok(Route { peer, task, status })
+    Ok(listener)
 }
 
 async fn reconcile(store: Store, targets: Vec<(Id, Peer, Status)>) -> Result<BTreeMap<Id, String>> {
@@ -116,7 +139,14 @@ async fn reconcile(store: Store, targets: Vec<(Id, Peer, Status)>) -> Result<BTr
     t3::port(&s)?;
     let actual = t3::list(&s).await?;
     for (id, link) in owned.clone() {
-        if !s.roster.members.contains_key(&id) {
+        if !s.roster.members.contains_key(&id)
+            || targets.iter().any(|(target, _, st)| {
+                *target == id
+                    && st.access.is_none()
+                    && st.path != "offline"
+                    && st.path != "connecting"
+            })
+        {
             if actual.iter().any(|l| l.same(&link)) {
                 t3::unlink(&s, &link.environment_id).await?
             }
@@ -131,6 +161,9 @@ async fn reconcile(store: Store, targets: Vec<(Id, Peer, Status)>) -> Result<BTr
         let Some(member) = s.roster.members.get(&id) else {
             continue;
         };
+        if member.environment.is_empty() || status.port == 0 {
+            continue;
+        }
         let url = format!("http://127.0.0.1:{}", status.port);
         let result: Result<&str> = async {
             if let Some(link) = actual
@@ -152,7 +185,7 @@ async fn reconcile(store: Store, targets: Vec<(Id, Peer, Status)>) -> Result<BTr
                 store.write("links.json", &owned)?;
             }
             ensure!(
-                store.state()?.roster.members.contains_key(&id),
+                store.state()?.t3_enabled && store.state()?.roster.members.contains_key(&id),
                 "removed during pairing"
             );
             let code = peer.pair().await?;
@@ -182,24 +215,33 @@ async fn reconcile(store: Store, targets: Vec<(Id, Peer, Status)>) -> Result<BTr
     Ok(messages)
 }
 
-async fn run_loop(store: Store, endpoint: Endpoint, gateway: Gateway) -> Result<()> {
+async fn run_loop(
+    store: Store,
+    endpoint: Endpoint,
+    gateway: Gateway,
+    peers: local::Peers,
+) -> Result<()> {
     let mut routes = BTreeMap::<Id, Route>::new();
+    let mut desktops = desktop::Manager::default();
     let mut last = Report::new();
     let mut checked = None;
     let mut attempts = JoinSet::new();
     let mut links = BTreeMap::new();
     let mut previous = Report::new();
-    store.write("status.json", &previous)?;
     loop {
         let s = store.state()?;
         let me = s.id();
         if !s.roster.members.contains_key(&me) {
+            desktop::cleanup(&store, true).await?;
             gateway.cleanup(true).await?;
             t3::cleanup(&store).await?;
             anyhow::bail!("this device was revoked")
         }
         for id in routes.keys().copied().collect::<Vec<_>>() {
-            if !s.roster.members.contains_key(&id) {
+            if !s.roster.members.contains_key(&id)
+                || (routes[&id].status.borrow().port != 0) != s.t3_enabled
+            {
+                peers.write().unwrap().remove(&id);
                 let route = routes.remove(&id).unwrap();
                 route.task.abort();
                 route.peer.disconnect().await;
@@ -213,6 +255,7 @@ async fn run_loop(store: Store, endpoint: Endpoint, gateway: Gateway) -> Result<
             if let std::collections::btree_map::Entry::Vacant(entry) = routes.entry(id) {
                 match start(&store, &endpoint, id, member).await {
                     Ok(route) => {
+                        peers.write().unwrap().insert(id, route.peer.clone());
                         entry.insert(route);
                     }
                     Err(e) => {
@@ -229,6 +272,16 @@ async fn run_loop(store: Store, endpoint: Endpoint, gateway: Gateway) -> Result<
             }
             report.insert(id, routes[&id].status.borrow().clone());
         }
+        if !s.t3_enabled
+            && attempts.is_empty()
+            && !store.optional::<t3::Links>("links.json")?.is_empty()
+        {
+            let store = store.clone();
+            attempts.spawn(async move {
+                t3::cleanup(&store).await?;
+                Ok(BTreeMap::new())
+            });
+        }
         if let Err(e) = gateway.cleanup(false).await {
             eprintln!("T3 session cleanup pending: {e}")
         }
@@ -241,7 +294,9 @@ async fn run_loop(store: Store, endpoint: Endpoint, gateway: Gateway) -> Result<
                 }
             }
         }
-        if attempts.is_empty()
+        if s.t3_enabled
+            && !s.roster.members[&me].environment.is_empty()
+            && attempts.is_empty()
             && (report != last
                 || checked.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(60)))
         {
@@ -254,8 +309,20 @@ async fn run_loop(store: Store, endpoint: Endpoint, gateway: Gateway) -> Result<
             attempts.spawn(reconcile(store.clone(), targets));
         }
         for (id, status) in &mut report {
-            status.link = links.get(id).cloned().unwrap_or_else(|| "pending".into())
+            status.link = if !s.t3_enabled
+                || status.access.is_none()
+                    && !matches!(status.path.as_str(), "offline" | "connecting")
+            {
+                String::new()
+            } else {
+                links.get(id).cloned().unwrap_or_else(|| "pending".into())
+            }
         }
+        desktops
+            .sync(&store, &s, &mut report, |id| {
+                routes.get(&id).map(|r| r.peer.clone())
+            })
+            .await;
         if report != previous {
             store.write("status.json", &report)?;
             previous = report;
@@ -268,10 +335,13 @@ pub async fn run(store: Store) -> Result<()> {
     let lock = store.lock("daemon.lock")?;
     lock.try_lock()
         .context("a mesh daemon is already running")?;
+    store.write("status.json", &Report::new())?;
     let s = store.state()?;
     s.roster.verify(s.root)?;
     let endpoint = net::bind(&s).await?;
     let gateway = Gateway::new(store.clone())?;
+    let socket = local::bind(&store)?;
+    let peers = local::Peers::default();
     let listener = tokio::spawn(net::listen(
         endpoint.clone(),
         store.clone(),
@@ -282,7 +352,8 @@ pub async fn run(store: Store) -> Result<()> {
     let result = tokio::select! {
         _=term.recv()=>Ok(()),
         _=tokio::signal::ctrl_c()=>Ok(()),
-        result=run_loop(store,endpoint.clone(),gateway)=>result,
+        result=local::serve(socket,store.clone(),peers.clone())=>result,
+        result=run_loop(store.clone(),endpoint.clone(),gateway,peers.clone())=>result,
     };
     listener.abort();
     endpoint.close().await;

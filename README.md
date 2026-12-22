@@ -1,67 +1,176 @@
-# t3-mesh
+# Tetra Mesh
 
-Link personal T3 Code hosts over Iroh with one reusable enrollment key. Each machine connects to every other member and creates its own outgoing [T3 Linked Environments](https://t3.codes/docs/remote-access) links. T3 Connect is optional. You can keep using it on a host you reach from your phone.
+Share services between your Macs and Linux computers over [Iroh](https://iroh.computer). Enroll each device once, then choose which peers can use each service. Connections go direct when possible and use encrypted relays when needed.
 
-## Get started
+Tetra Mesh includes a background daemon, a CLI, a Rust client, and integrations for T3 Code, Glassly Link and Tetramote. You can use SSH, share a development server or send a file without installing any of those apps.
 
-On each Mac or Linux host, start T3 Code and check that `t3 environment link --help` supports `--from` and `--access`. Enable **Settings → Labs → Linked environments** on versions that have the switch. This project was tested against T3 CLI 0.1.15.
+## Install
 
-Install from GitHub with Rust 1.94 or newer. Keep Cargo's bin directory on your PATH.
-
-```sh
-cargo install --git https://github.com/tetramo-labs/t3-mesh.git --locked -j 2
-```
-
-Choose one machine to manage membership. Run this there and save the printed `t3m_` key in a password manager.
+Use Rust 1.94 or newer and put Cargo's bin directory on your PATH.
 
 ```sh
-t3-mesh init --name studio
+cargo install --git https://github.com/tetramo-labs/tetra-mesh.git --locked -j 2
 ```
 
-On each additional machine, run the following command and paste the same key at the hidden prompt. Give each machine a unique name or omit the name to use the hostname.
+### Upgrading from t3-mesh
+
+The package installs both `tetra-mesh` and `t3-mesh`. If Cargo reports a conflict with your previous installation, check the installed binaries with `cargo install --list` and rerun the install command with `--force` to replace them. On each enrolled machine, run the following commands. Keep your existing profile.
 
 ```sh
-t3-mesh join --name laptop
-t3-mesh status
-t3 environment list --json
+tetra-mesh up
+tetra-mesh service restart
+tetra-mesh status
 ```
 
-The key also works on stdin and as a positional argument. Prefer the prompt or stdin because arguments can appear in shell history and process listings. Anyone holding the key can enroll a machine and receive each host's configured access.
+The new CLI reuses an enrolled `~/.t3-mesh` profile when there is no enrolled `~/.tetra-mesh` profile. It preserves the device identity, join key, roster, T3 links, desktop grants, port assignments and existing service name. Use `--home` for a custom profile. Upgrade the owner first. Both ends of a new service need the upgraded daemon. Older daemons can still use their T3 links. Avoid running an older binary against upgraded state because it can discard new settings.
 
-Both setup commands install a per-user background service by default. Start T3 separately and keep it running. For a foreground setup, add `--no-service` to init or join and then run `t3-mesh run`. The owner must be reachable to enroll new members. Existing peers can restart and talk to each other while the owner is offline.
+Existing T3 profiles and new enrollments made with the compatibility command `t3-mesh` allow incoming T3 agent links from all members by default. The first explicit T3 allow or deny command on a legacy profile converts that policy to a list of current members and applies the change. Future members then need grants. Other services always start private.
+
+## Create a mesh
+
+On the owner, run `tetra-mesh init --name studio`. Save the reusable enrollment key in a password manager. On a second device, run `tetra-mesh join --name laptop` and paste the key at the hidden prompt. Run `tetra-mesh status` to check connectivity. Use a different name for each device.
+
+Both commands install the background service. Use `--no-service` and run `tetra-mesh run` for foreground use. The owner must be reachable for enrollment. Existing members can continue talking while it is offline.
+
+Anyone holding the key can join, view the member roster and use legacy all-member T3 access where enabled. Rotate a disclosed key and revoke unknown members. The join command also accepts the key on stdin. Positional keys can appear in shell history.
+
+## Share services
+
+On the studio computer, grant the laptop access to a web server and an SSH server already running locally.
+
+```sh
+tetra-mesh enable preview --port 3000 --allow laptop
+tetra-mesh enable ssh --allow laptop
+tetra-mesh services
+```
+
+On the laptop, run `tetra-mesh open studio preview` to open the website in a browser. Keep the command running while you use it. For a specific local port, use `tetra-mesh forward studio preview --port 8080`. Stop the command with Ctrl+C. A numeric name works too. For example, `enable 3000 --allow laptop` registers `port-3000`, which the laptop can open with `open studio 3000`.
+
+For SSH, add the following entry to your SSH config on the laptop. Adjust the command path if needed. Run `ssh studio` using your regular SSH account and key.
+
+```sshconfig
+Host studio
+    ProxyCommand tetra-mesh connect studio ssh
+```
+
+| Service on the host | Target |
+| --- | --- |
+| `enable ssh` | TCP on 22 |
+| `enable ai` | HTTP on 11434 |
+| `enable gterm` | WebSocket on 8737 |
+| `enable paseo` | WebSocket on 6767 |
+| `enable NAME --port PORT` | HTTP, or select `--kind ws` or `--kind tcp` |
+| `enable files` | Private file inbox |
+| `enable tetramote` | A guest link supplied through stdin |
+| `enable t3` | Managed T3 Code agent links with separate desktop permissions |
+
+Use `--port` to override a default port. Repeat `--allow` for multiple peers or grant access later with `tetra-mesh allow preview laptop`. Check `services --json` on the host for grants and `status --json` on the client for the services visible to it. Discovery updates about every five seconds. A listing describes a grant. The underlying application must also be running.
+
+`tetra-mesh deny preview laptop` removes one grant. `tetra-mesh disable preview` removes the service and all its grants. The host checks permissions on every open and closes withdrawn streams on the next check. Changing a target requires disabling it and granting access again.
+
+**Service access is powerful.** Port services forward raw bytes to a host-selected IPv4 loopback port. The protocol labels guide clients and do not filter requests. Share only ports you trust the recipient to use. Keep application authentication enabled. Forwarded loopback ports are reachable by other local processes while open. Use `connect` or the Rust client to avoid opening a TCP listener on the client.
+
+### Files
+
+On the receiver, run `tetra-mesh enable files --allow laptop`. On the laptop, run `tetra-mesh send studio ./report.pdf`. The receiver writes to `inbox/<sender-endpoint-id>/` under its profile. Run `tetra-mesh services` to find the inbox. Transfers accept one regular file up to 1 GiB, reject hidden names and path separators, and never overwrite an existing file. The sender waits for confirmation. There is no aggregate quota. Grant inbox access only to trusted senders.
+
+### Glassly Link
+
+Use one gateway computer to offer a selection of Mesh services to a phone. Install a Glassly CLI with `glassly link` on the gateway. For example, on studio run `tetra-mesh enable ai --allow laptop` and share the preview server as above. Then run this on the laptop.
+
+```sh
+tetra-mesh glassly --share preview=studio/preview --ai studio/ai
+```
+
+Scan the QR code in **Glassly → Settings → Computers**. Keep the bridge running. It launches Glassly Link under a separate profile in the Mesh directory. It reuses the phone pairing on subsequent runs. Use `--pair` to add another phone, `--unpair PHONE` to withdraw a pairing, and `--executable PATH` for an alternate Glassly CLI.
+
+Repeat `--share alias=member/service` to combine HTTP and WebSocket services from multiple computers. Glassly exposes them under one computer called **Tetra Mesh**. Miniapps still need Glassly permission for that computer and request the alias through `session.computer.open`. The gateway is trusted to delegate access. An alias remains bound to the selected endpoint ID and service, so an old grant cannot silently follow a reused computer name.
+
+The optional AI target must speak the OpenAI-compatible API at `/v1`. Glassly uses that endpoint for models and completions. The bridge disables local AI discovery, Messages and the default terminal unless you explicitly map a terminal. The reserved Glassly `t3` pairing flow runs on its own host. Use native `glassly link --t3` on that host for this flow.
+
+### Tetramote
+
+Create a **guest link** in Tetramote. Choose the screen or window, expiry and control permissions there. On the host, run `tetra-mesh enable tetramote --allow laptop` and paste the guest link at the hidden prompt. On the laptop, run `tetra-mesh open studio tetramote`. The OS hands the guest link to Tetramote Desktop, which handles the session over its own transport. Permanent pairing links and account keys are rejected.
+
+Denying the Mesh grant stops future retrieval. **Stop the guest link in Tetramote** to invalidate a copy already delivered or end an active session. To replace a link, disable the service and enable it with a fresh guest link.
+
+### Rust client
+
+Use this repository as a Cargo git dependency named `tetra-mesh`. The client communicates over `mesh.sock` in the private profile. Applications running as the same OS user can use that user's grants. The daemon handles identity, peer connections and routing.
+
+```rust
+use tetra_mesh::Client;
+
+async fn list(profile: &std::path::Path) -> anyhow::Result<()> {
+    let mesh = Client::new(profile);
+    for device in mesh.devices().await? {
+        println!("{} {:?}", device.name, device.services);
+    }
+    Ok(())
+}
+```
+
+`connect(member, service)` returns the service kind and a Tokio Unix stream. `send(member, path)` waits for file delivery. `tetramote(member)` returns a validated guest URL. Treat that URL as a credential. Prefer full endpoint IDs when saving device choices.
+
+## T3 Code
+
+Start T3 Code on each participating machine. Check that `t3 environment link --help` supports `--from` and `--access`. Enable **Settings → Labs → Linked environments** on versions with that switch.
+
+Run `tetra-mesh enable t3` on the laptop and `tetra-mesh enable t3 --allow laptop` on studio. This lets laptop agents use studio. To grant the reverse direction, run `tetra-mesh allow t3 studio` on the laptop. You can also use `--with-t3` during initial enrollment. When adding T3 later, the upgraded owner must be online to register the T3 environment ID. Check `t3 environment list --json` after the next sync.
+
+`tetra-mesh deny t3 laptop` withdraws incoming agent access on this host. `tetra-mesh disable t3` withdraws managed T3 access including desktop grants and removes managed outgoing links. Leave T3 running for cleanup. Independent pairings stay in place.
 
 ## Automatic startup
 
 `init` and `join` install and start the service. If you already enrolled, run these commands after upgrading or to repair startup. Your identity, key and existing links stay in place.
 
 ```sh
-t3-mesh up
-t3-mesh service status
+tetra-mesh up
+tetra-mesh service status
 ```
 
-On macOS, a per-user LaunchAgent starts Mesh at login and restarts it if it exits. After a reboot, sign in to that account. On Linux, Mesh enables a systemd user service and asks logind to enable lingering so it starts at boot and stays up after logout. Lingering applies to all services for that account and remains enabled after uninstall. If your system requires an administrator, run `sudo loginctl enable-linger "$(id -un)"` once, then run `t3-mesh up` as your regular user.
+On macOS, a per-user LaunchAgent starts Mesh at login and restarts it if it exits. After a reboot, sign in to that account. On Linux, Mesh enables a systemd user service and asks logind to enable lingering so it starts at boot and stays up after logout. Lingering applies to all services for that account and remains enabled after uninstall. If your system requires an administrator, run `sudo loginctl enable-linger "$(id -un)"` once, then run `tetra-mesh up` as your regular user.
 
 T3 Code runs separately. Its server must also be running for linked agents to work. Mesh reconnects when T3 Code becomes available.
+
+## Add hosts to Run on
+
+Use T3 Code Desktop on the computer where you want to start threads. Update both machines to a build with `tetra-mesh desktop` and restart their Mesh services after upgrading. Keep T3 Code running on both.
+
+1. On your desktop, run `tetra-mesh desktop enable` once. For a new mesh, use `tetra-mesh init --name laptop --desktop`.
+2. On each host you want to use, run `tetra-mesh desktop allow laptop`. Replace `laptop` with your desktop's mesh name. For a new host, combine this with enrollment using `tetra-mesh join --name studio --allow-desktop laptop`.
+3. T3 Code opens a confirmation on the desktop. Check the loopback address against `tetra-mesh desktop status` and accept it. Select the host in **Run on** when starting a thread.
+
+Mesh carries the connection over Iroh. You can leave T3 LAN access and T3 Connect off. The desktop needs a graphical login and a registered `t3code://` handler. Each host gets a stable desktop address on `127.0.0.1` in the range 44001–44999. Desktop pairing uses a five-minute single-use credential. Mesh sends the prompt once per grant. If you dismiss it, it expires, or T3 forgets the connection, run `tetra-mesh desktop retry studio` on the desktop. The prompt status indicates delivery to the OS. T3 Code manages the saved connection and the final confirmation.
+
+### If the host is already in Run on
+
+T3 Code protects saved environments against new addresses. If it says the host is already saved, keep the existing entry. Open **Settings → Environments → the host → Routes → Add route**. Use the desktop address shown by `tetra-mesh desktop status` on the laptop. On the host, run `tetra-mesh desktop code laptop` for a fresh five-minute pairing code. Paste the code into the dialog and save the route. Treat the code as a secret.
+
+**Only allow desktops you trust.** A grant lets that member connect to this host's T3 server and request standard desktop credentials, including terminal and file access, independently of the agent access setting. Grants are off by default and bound to the enrolled device ID. A new member cannot inherit a grant by reusing a name. The plain agent link keeps its existing restrictions.
+
+- To withdraw access, run `tetra-mesh desktop deny laptop` on the host. Mesh closes the route and revokes its labeled T3 desktop sessions and pending credentials. Keep Mesh and T3 running during cleanup. Independent LAN, SSH and Connect pairings remain under T3's control.
+- To stop automatic prompts and desktop listeners locally, run `tetra-mesh desktop disable`. This keeps the saved entries. Remove unwanted entries from T3 Code's environment settings.
 
 ## Manage the mesh
 
 | Command | Effect |
 | --- | --- |
-| `t3-mesh status --json` | Show member IDs, T3 environment IDs, loopback ports, route types and link state. |
-| `t3-mesh key` | Print the current enrollment key on the owner. |
-| `t3-mesh rotate` | Replace the owner's key. Enrolled machines stay trusted. |
-| `t3-mesh revoke laptop` | Remove a name or full endpoint ID on the owner, ban that identity and rotate the join key. |
-| `t3-mesh access read-only` | Change what all other members may do on this machine. The mesh replaces affected links. |
-| `t3-mesh up` | Install or repair automatic startup on an enrolled machine. |
-| `t3-mesh service status` | Check service state and startup settings. |
-| `t3-mesh service install` | Register the current binary and profile, and start it. Repeat if the executable moves. |
-| `t3-mesh service start` | Start the installed service. |
-| `t3-mesh service restart` | Reload the installed binary. |
-| `t3-mesh service stop` | Stop the service. |
-| `t3-mesh service uninstall` | Stop and remove the service. Keep local identity and links. |
-| `t3-mesh cleanup` | With the mesh stopped and T3 running, remove managed outgoing links and revoke mesh-issued incoming sessions. |
+| `tetra-mesh status --json` | Show member IDs, T3 environment IDs, loopback ports, route types and link state. |
+| `tetra-mesh key` | Print the current enrollment key on the owner. |
+| `tetra-mesh rotate` | Replace the owner's key. Enrolled machines stay trusted. |
+| `tetra-mesh revoke laptop` | Remove a name or full endpoint ID on the owner, ban that identity and rotate the join key. |
+| `tetra-mesh access read-only` | Change the T3 agent access level for authorized members. The mesh replaces affected links. |
+| `tetra-mesh up` | Install or repair automatic startup on an enrolled machine. |
+| `tetra-mesh service status` | Check service state and startup settings. |
+| `tetra-mesh service install` | Register the current binary and profile, and start it. Repeat if the executable moves. |
+| `tetra-mesh service start` | Start the installed service. |
+| `tetra-mesh service restart` | Reload the installed binary. |
+| `tetra-mesh service stop` | Stop the service. |
+| `tetra-mesh service uninstall` | Stop and remove the service. Keep local identity and links. |
+| `tetra-mesh cleanup` | With the mesh stopped and T3 running, remove managed outgoing links and revoke mesh-issued incoming sessions. |
 
-The incoming access default is `approval-required`. Setup accepts `--access read-only`, `approval-required`, `auto-accept-edits`, `auto` or `full-access`. Use full access only when every member should have that authority. Approval-required and automatic modes use T3's orchestration read and operate scopes. Read-only uses orchestration read. Full access requests T3's standard pairing scopes.
+The T3 agent access default is `approval-required`. Setup accepts `--access read-only`, `approval-required`, `auto-accept-edits`, `auto` or `full-access`. Use full access only when every member should have that authority. Approval-required and automatic modes use T3's orchestration read and operate scopes. Read-only uses orchestration read. Full access requests T3's standard pairing scopes.
 
 To retire a machine, revoke it on the owner, then uninstall its service and run cleanup on that machine. To retire the whole mesh, uninstall and clean up each host. Restarting an enrolled daemon resumes automatic linking. Keep the owner's state backed up securely. Losing it requires creating a new mesh.
 
@@ -70,9 +179,9 @@ To retire a machine, revoke it on the owner, then uninstall its service and run 
 - A key carries the owner's public Iroh endpoint ID and a random 128-bit invitation secret. Every machine generates its own persistent identity. The owner signs versioned membership lists and peers exchange changes over authenticated Iroh connections using `t3-mesh/1`. The current limit is 128 members. Every pair maintains two directional links, so traffic and session counts grow quickly.
 - Updates propagate as peers connect. **An offline or partitioned peer can still trust a removed machine until it receives the new list.** Keep the owner online until the remaining machines show the new revision. Revocation cannot cancel work that has already started or remove independently granted T3 access.
 - The default uses [Iroh](https://github.com/n0-computer/iroh) discovery and relay services. Use `--relay-only` to disable direct IP paths or `--relay https://your-relay.example` to select your own Iroh relay. Custom relays still use Iroh's default address lookup. The optional `--local-port` mode is for isolated loopback tests only.
-- Each peer gets a stable listener on `127.0.0.1` in the range 43001–43999. Only T3 metadata, linked OAuth, MCP and linked thread read routes pass through. The target supplies its own short-lived pairing code and keeps the real T3 bearer token locally. The calling T3 server receives a random handle bound to that peer. T3 still enforces scopes and access limits.
-- The mesh connects agents and supports linked thread reads. Pair your client separately for full desktop or mobile interaction. Mesh membership does not publish a T3 Connect host, add mobile push, or expose a general web, terminal or TCP proxy.
-- State defaults to `~/.t3-mesh`. Set `--home` or `T3_MESH_HOME` to select a private directory. Identity, enrollment secrets and T3 sessions are stored in owner-only files on disk. Protect these files and backups as credentials. The mesh uses the T3 data root from `--base-dir`, `T3CODE_HOME` or `~/.t3`. Use `--t3` to select another CLI.
+- When T3 is enabled, each peer gets a stable agent listener on `127.0.0.1` in the range 43001–43999. Only T3 metadata, linked OAuth, MCP and linked thread read routes pass through. The target supplies its own short-lived pairing code and keeps the real T3 bearer token locally. The calling T3 server receives a random handle bound to that peer. T3 still enforces scopes and access limits.
+- Desktop access uses a separate, explicitly authorized connection to the host's local T3 server. Mesh does not publish a T3 Connect host, add mobile push or forward arbitrary destination ports.
+- State defaults to `~/.tetra-mesh`. Set `--home` or `TETRA_MESH_HOME` to select a private directory. The legacy T3_MESH_HOME variable is also supported. Identity, enrollment secrets and T3 sessions are stored in owner-only files on disk. Protect these files and backups as credentials. The mesh uses the T3 data root from `--base-dir`, `T3CODE_HOME` or `~/.t3`. Use `--t3` to select another CLI.
 
 ## Troubleshooting
 
@@ -81,7 +190,7 @@ The daemon polls peers every five seconds and rechecks T3 links after state chan
 - **Existing link preserved** means T3 already knows this environment through an independent link. The mesh leaves it alone. To switch deliberately, forget that link in T3 while the mesh is running and wait for the next check.
 - **Port in use** means the saved port is occupied. Free it and the daemon will retry. A stable port keeps T3's saved URL valid.
 - **Offline** means the remote daemon or Iroh route is unavailable. Check the other machine's service and its network. For T3 errors, check the Labs switch on both hosts and run `t3 environment list --json`.
-- On macOS the user LaunchAgent writes to `~/.t3-mesh/daemon.log`. On Linux use `journalctl --user -u t3-mesh`. A systemd user manager is required for the Linux service. Only one service profile is installed per user. Use foreground mode for additional profiles.
+- On macOS the user LaunchAgent writes to `~/.tetra-mesh/daemon.log`. On Linux use `journalctl --user -u tetra-mesh`. Upgrades may retain the old `~/.t3-mesh` directory and `t3-mesh` service name. A systemd user manager is required for the Linux service. Only one service profile is installed per user. Use foreground mode for additional profiles.
 
 ## Verification
 
@@ -91,11 +200,15 @@ cargo clippy --locked --all-targets -j 2 -- -D warnings
 cargo test --locked -j 2
 cargo build --locked -j 2
 python3 tests/service.py
+python3 tests/sharing.py
+python3 tests/optional_t3.py
+python3 tests/upgrade.py
+python3 tests/desktop.py
 python3 tests/mesh.py
 python3 tests/existing.py
 ```
 
-The service test uses simulated service managers in a temporary directory. The other Python tests require the T3 CLI. They start separate T3 servers with disposable data roots and loopback-only Iroh endpoints. They exercise pairing, MCP project and thread reads, rotation, restart, access changes, revocation, cleanup and preservation of manual links. For public Iroh discovery use `MESH_NETWORK=default python3 tests/mesh.py`. To require relays use `MESH_NETWORK=relay python3 tests/mesh.py`.
+The sharing test runs without T3. Set `GLASSLY_CLI` to the absolute path of `sdk/cli/bin/glassly.js` in a Glassly checkout with dependencies installed to exercise a simulated phone using Bun, a real pairing and a miniapp grant. The Tetramote test captures the OS handoff. The desktop test captures the OS pairing request and verifies it against real T3 servers, including WebSocket access, restart and revocation. The service test uses simulated service managers in a temporary directory. The other Python tests require the T3 CLI. They start separate T3 servers with disposable data roots and loopback-only Iroh endpoints. They exercise pairing, MCP project and thread reads, rotation, restart, access changes, revocation, cleanup and preservation of manual links. For public Iroh discovery use `MESH_NETWORK=default python3 tests/mesh.py`. To require relays use `MESH_NETWORK=relay python3 tests/mesh.py`.
 
 ## License
 

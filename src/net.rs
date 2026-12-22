@@ -1,5 +1,6 @@
 use crate::{
     gateway::Gateway,
+    sharing::{self, Catalog, Kind, Upload},
     state::{AccessMode, Id, Invite, Member, Roster, State, Store},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -17,7 +18,7 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    sync::{Mutex, Semaphore},
+    sync::{Mutex, Semaphore, watch},
     task::JoinSet,
     time::timeout,
 };
@@ -38,6 +39,13 @@ enum Request {
     },
     Pair,
     Http,
+    DesktopPair(u64),
+    DesktopStream(u64),
+    Register(String),
+    Open {
+        name: String,
+        upload: Option<Upload>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -46,9 +54,18 @@ enum Response {
         roster: Option<Roster>,
         access: AccessMode,
         paired: bool,
+        #[serde(default)]
+        desktop: Option<u64>,
+        #[serde(default)]
+        services: Catalog,
+        #[serde(default = "crate::state::legacy_t3")]
+        t3: bool,
     },
     Pair(String),
     Rejected(String),
+    Ready(Kind),
+    Saved,
+    Guest(String),
 }
 
 async fn send(tx: &mut SendStream, msg: &impl Serialize) -> Result<()> {
@@ -177,20 +194,25 @@ async fn serve_connection(conn: Connection, store: Store, gateway: Gateway) -> R
     let mut streams = JoinSet::new();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let started = tokio::time::Instant::now();
-    let access = store.state()?.access;
+    let initial = store.state()?;
+    let access = initial.access;
+    let desktop = initial.desktop.grants.get(&peer).copied();
+    let (changes, _) = watch::channel(initial.clone());
     loop {
         tokio::select! {
             _ = tick.tick() => {
                 let s = store.state()?;
                 let expired = !s.roster.members.contains_key(&peer) && started.elapsed() > DEADLINE;
-                if s.access != access || !s.roster.members.contains_key(&s.id()) || s.roster.banned.contains(&peer) || expired {
+                let changed=s.t3_allowed(peer)!=initial.t3_allowed(peer) || s.desktop.grants.get(&peer).copied() != desktop || s.access != access;
+                if changed || !s.roster.members.contains_key(&s.id()) || s.roster.banned.contains(&peer) || expired {
                     conn.close(1u32.into(), b"access changed");
                     break;
                 }
+                changes.send_replace(s);
             }
             stream = conn.accept_bi(), if streams.len() < 64 => {
                 let (tx, rx) = stream?;
-                streams.spawn(handle(store.clone(), gateway.clone(), peer, tx, rx));
+                streams.spawn(handle(store.clone(), gateway.clone(), peer, tx, rx,changes.subscribe()));
             }
             Some(_) = streams.join_next() => {}
         }
@@ -212,6 +234,7 @@ async fn handle(
     id: Id,
     mut tx: SendStream,
     mut rx: RecvStream,
+    mut changes: watch::Receiver<State>,
 ) -> Result<()> {
     let request = timeout(DEADLINE, receive::<Request>(&mut rx)).await??;
     let revision = match request {
@@ -233,8 +256,129 @@ async fn handle(
             }
             revision
         }
+        Request::Register(env) => {
+            if store
+                .update(|s| {
+                    authorize(s, id)?;
+                    s.register_t3(id, env)
+                })
+                .is_err()
+            {
+                send(
+                    &mut tx,
+                    &Response::Rejected("owner rejected T3 registration".into()),
+                )
+                .await?;
+                tx.finish()?;
+                return Ok(());
+            }
+            0
+        }
+        Request::Open { name, upload } => {
+            let s = store.state()?;
+            authorize(&s, id)?;
+            let Some(svc) = s
+                .services
+                .get(&name)
+                .filter(|v| v.allowed.contains_key(&id))
+            else {
+                send(
+                    &mut tx,
+                    &Response::Rejected("service unavailable or permission denied".into()),
+                )
+                .await?;
+                tx.finish()?;
+                return Ok(());
+            };
+            let grant = svc.allowed[&id];
+            let transfer = async {
+                match (svc.kind, upload) {
+                    (Kind::Files, Some(file)) => match file.prepare(&store, id) {
+                        Ok(temp) => {
+                            send(&mut tx, &Response::Ready(Kind::Files)).await?;
+                            let result = file.receive(temp, &mut rx).await;
+                            let response = if result.is_ok() {
+                                Response::Saved
+                            } else {
+                                Response::Rejected("upload failed".into())
+                            };
+                            send(&mut tx, &response).await?;
+                        }
+                        Err(_) => {
+                            send(
+                                &mut tx,
+                                &Response::Rejected("invalid file or name already taken".into()),
+                            )
+                            .await?
+                        }
+                    },
+                    (Kind::Tetramote, None) => {
+                        send(
+                            &mut tx,
+                            &Response::Guest(svc.guest.clone().context("missing guest link")?),
+                        )
+                        .await?
+                    }
+                    (Kind::Http | Kind::Ws | Kind::Tcp, None) => {
+                        let port = svc.port.context("missing port")?;
+                        let Ok(Ok(mut local)) = timeout(
+                            Duration::from_secs(5),
+                            TcpStream::connect((Ipv4Addr::LOCALHOST, port)),
+                        )
+                        .await
+                        else {
+                            send(&mut tx, &Response::Rejected("service is offline".into())).await?;
+                            tx.finish()?;
+                            return Ok(());
+                        };
+                        send(&mut tx, &Response::Ready(svc.kind)).await?;
+                        tokio::io::copy_bidirectional(&mut local, &mut tokio::io::join(rx, tx))
+                            .await?;
+                        return Ok(());
+                    }
+                    _ => send(&mut tx, &Response::Rejected("wrong service type".into())).await?,
+                }
+                tx.finish()?;
+                Ok(())
+            };
+            let revoked = async {
+                while changes.changed().await.is_ok() {
+                    if changes
+                        .borrow_and_update()
+                        .services
+                        .get(&name)
+                        .and_then(|s| s.allowed.get(&id))
+                        != Some(&grant)
+                    {
+                        break;
+                    }
+                }
+            };
+            return tokio::select! { result=transfer=>result, _=revoked=>Ok(()) };
+        }
+        Request::DesktopPair(grant) | Request::DesktopStream(grant) => {
+            let s = store.state()?;
+            authorize(&s, id)?;
+            ensure!(
+                s.t3_enabled && s.desktop.grants.get(&id) == Some(&grant),
+                "desktop access not granted"
+            );
+            if matches!(request, Request::DesktopStream(_)) {
+                let port = crate::t3::port(&s)?;
+                let mut local = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await?;
+                let mut stream = tokio::io::join(rx, tx);
+                tokio::io::copy_bidirectional(&mut local, &mut stream).await?;
+            } else {
+                let code = crate::desktop::issue(&store, id, grant).await?;
+                send(&mut tx, &Response::Pair(code)).await?;
+                tx.finish()?;
+            }
+            return Ok(());
+        }
         Request::Http | Request::Pair => {
-            authorize(&store.state()?, id)?;
+            let state = store.state()?;
+            authorize(&state, id)?;
+            ensure!(state.t3_allowed(id), "T3 access denied");
             if matches!(request, Request::Http) {
                 return gateway.serve(id, tokio::io::join(rx, tx)).await;
             }
@@ -249,8 +393,11 @@ async fn handle(
     send(
         &mut tx,
         &Response::Member {
+            t3: s.t3_allowed(id) && !s.roster.members[&s.id()].environment.is_empty(),
+            services: sharing::catalog(&s, id),
             roster: (s.roster.revision > revision).then_some(s.roster),
             access: s.access,
+            desktop: s.desktop.grants.get(&id).copied(),
             paired,
         },
     )
@@ -283,8 +430,22 @@ impl Peer {
         *slot = Some(conn.clone());
         Ok(conn)
     }
-    pub async fn sync(&self, store: &Store, sent: &mut u64) -> Result<(AccessMode, bool, String)> {
+    pub async fn sync(&self, store: &Store, sent: &mut u64) -> Result<crate::daemon::Status> {
         let conn = self.connect().await?;
+        let state = store.state()?;
+        if state.t3_enabled
+            && self.target.id == state.root
+            && state.roster.members[&state.id()].environment.is_empty()
+        {
+            let env = crate::t3::environment(&state.base)?;
+            if let Ok(Response::Member {
+                roster: Some(roster),
+                ..
+            }) = call(&conn, Request::Register(env)).await
+            {
+                store.merge(roster)?;
+            }
+        }
         let current = store.state()?.roster;
         let revision = current.revision;
         let update = (revision > *sent).then_some(current);
@@ -296,6 +457,9 @@ impl Peer {
             roster,
             access,
             paired,
+            desktop,
+            services,
+            t3,
         } = response?
         else {
             bail!("invalid sync reply")
@@ -310,7 +474,34 @@ impl Peer {
             .find(|p| p.is_selected())
             .map(|p| if p.is_relay() { "relay" } else { "direct" })
             .unwrap_or("online");
-        Ok((access, paired, path.to_owned()))
+        ensure!(
+            services.len() <= 1024 && services.keys().all(|s| sharing::valid(s)),
+            "invalid service list"
+        );
+        Ok(crate::daemon::Status {
+            access: t3.then_some(access),
+            paired,
+            path: path.into(),
+            desktop_grant: desktop,
+            services,
+            ..Default::default()
+        })
+    }
+    pub async fn open(&self, name: String, upload: Option<Upload>) -> Result<Opened> {
+        let conn = self.connect().await?;
+        timeout(DEADLINE, async {
+            let (mut tx, mut rx) = conn.open_bi().await?;
+            send(&mut tx, &Request::Open { name, upload }).await?;
+            match receive::<Response>(&mut rx).await? {
+                Response::Ready(kind) => Ok(Opened::Stream(kind, tx, rx)),
+                Response::Guest(link) => Ok(Opened::Guest(link)),
+                Response::Rejected(_) => {
+                    bail!("service unavailable, access denied or filename already taken")
+                }
+                _ => bail!("invalid open reply"),
+            }
+        })
+        .await?
     }
     pub async fn pair(&self) -> Result<String> {
         match call(&self.connect().await?, Request::Pair).await? {
@@ -318,10 +509,22 @@ impl Peer {
             _ => bail!("unexpected pairing reply"),
         }
     }
-    pub async fn forward(&self, mut tcp: TcpStream) -> Result<()> {
+    pub async fn desktop_pair(&self, grant: u64) -> Result<String> {
+        match call(&self.connect().await?, Request::DesktopPair(grant)).await? {
+            Response::Pair(code) => Ok(code),
+            _ => bail!("unexpected desktop pairing reply"),
+        }
+    }
+    pub async fn forward(&self, tcp: TcpStream) -> Result<()> {
+        self.tunnel(tcp, Request::Http).await
+    }
+    pub async fn desktop(&self, tcp: TcpStream, grant: u64) -> Result<()> {
+        self.tunnel(tcp, Request::DesktopStream(grant)).await
+    }
+    async fn tunnel(&self, mut tcp: TcpStream, request: Request) -> Result<()> {
         let conn = self.connect().await?;
         let (mut tx, rx) = conn.open_bi().await?;
-        send(&mut tx, &Request::Http).await?;
+        send(&mut tx, &request).await?;
         let mut stream = tokio::io::join(rx, tx);
         tokio::io::copy_bidirectional(&mut tcp, &mut stream).await?;
         Ok(())
@@ -331,4 +534,20 @@ impl Peer {
             conn.close(1u32.into(), b"removed")
         }
     }
+}
+
+pub enum Opened {
+    Stream(Kind, SendStream, RecvStream),
+    Guest(String),
+}
+
+pub async fn saved(rx: &mut RecvStream) -> Result<()> {
+    ensure!(
+        matches!(
+            timeout(Duration::from_secs(45), receive::<Response>(rx)).await??,
+            Response::Saved
+        ),
+        "transfer failed"
+    );
+    Ok(())
 }
